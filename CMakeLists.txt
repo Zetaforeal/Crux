@@ -7,6 +7,15 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Threads REQUIRED)
 
+include(FetchContent)
+FetchContent_Declare(
+    spdlog
+    GIT_REPOSITORY https://github.com/gabime/spdlog.git
+    GIT_TAG        v1.16.0
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(spdlog)
+
 add_library(crux_core
     src/App.cpp
     src/Command_Tree.cpp
@@ -23,6 +32,8 @@ target_include_directories(crux_core
 target_link_libraries(crux_core
     PUBLIC
         Threads::Threads
+    PRIVATE
+        spdlog::spdlog
 )
 
 if (MSVC)

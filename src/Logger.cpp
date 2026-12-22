@@ -3,9 +3,65 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <deque>
+#include <mutex>
 #include <utility>
 
+#include <spdlog/async.h>
+#include <spdlog/async_logger.h>
+#include <spdlog/details/thread_pool.h>
+#include <spdlog/sinks/rotating_file_sink.h>
+
 namespace crux {
+
+namespace {
+
+spdlog::level::level_enum to_spdlog_level(LogLevel level) {
+    switch (level) {
+        case LogLevel::Debug: return spdlog::level::debug;
+        case LogLevel::Info:  return spdlog::level::info;
+        case LogLevel::Warn:  return spdlog::level::warn;
+        case LogLevel::Error: return spdlog::level::err;
+    }
+    return spdlog::level::info;
+}
+
+std::string now_timestamp() {
+    using namespace std::chrono;
+    auto now = system_clock::now();
+    auto ms = duration_cast<milliseconds>(now.time_since_epoch()) % 1000;
+    std::time_t tt = system_clock::to_time_t(now);
+
+    std::tm tm_buf{};
+    localtime_r(&tt, &tm_buf);
+
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03lld",
+                  tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
+                  static_cast<long long>(ms.count()));
+    return buf;
+}
+
+} // namespace
+
+struct Logger::Impl {
+    mutable std::mutex mutex;
+    std::size_t max_entries = 4096;
+    LogLevel min_level = LogLevel::Info;
+    std::deque<LogEntry> entries;
+    LogListener listener;
+
+    std::shared_ptr<spdlog::details::thread_pool> thread_pool;
+    std::shared_ptr<spdlog::async_logger> file_logger;
+
+    explicit Impl(std::size_t max_cap) : max_entries(max_cap) {}
+
+    ~Impl() {
+        if (file_logger) {
+            file_logger->flush();
+        }
+    }
+};
 
 const char* log_level_name(LogLevel level) {
     switch (level) {
@@ -17,40 +73,71 @@ const char* log_level_name(LogLevel level) {
     return "INFO";
 }
 
-Logger::Logger(std::size_t max_entries) : max_entries_(max_entries) {}
+Logger::Logger(std::size_t max_entries)
+    : impl_(std::make_unique<Impl>(max_entries)) {}
+
+Logger::~Logger() = default;
 
 void Logger::set_min_level(LogLevel level) {
-    std::lock_guard lock(mutex_);
-    min_level_ = level;
+    std::lock_guard lock(impl_->mutex);
+    impl_->min_level = level;
+    if (impl_->file_logger) {
+        impl_->file_logger->set_level(to_spdlog_level(level));
+    }
 }
 
 LogLevel Logger::min_level() const {
-    std::lock_guard lock(mutex_);
-    return min_level_;
+    std::lock_guard lock(impl_->mutex);
+    return impl_->min_level;
 }
 
-bool Logger::set_log_file(const std::string& path) {
-    std::lock_guard lock(mutex_);
-    file_.close();
+bool Logger::set_log_file(const std::string& path,
+                          std::size_t max_file_bytes,
+                          std::size_t max_files) {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->file_logger) {
+        impl_->file_logger->flush();
+        impl_->file_logger.reset();
+    }
     if (path.empty()) {
         return true;
     }
-    file_.open(path, std::ios::app);
-    return file_.is_open();
+
+    try {
+        if (!impl_->thread_pool) {
+            impl_->thread_pool = std::make_shared<spdlog::details::thread_pool>(8192, 1);
+        }
+        auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+            path, max_file_bytes, max_files);
+        sink->set_pattern("[%H:%M:%S.%e] [%l] %v");
+
+        impl_->file_logger = std::make_shared<spdlog::async_logger>(
+            "crux_file",
+            std::move(sink),
+            impl_->thread_pool,
+            spdlog::async_overflow_policy::block);
+        impl_->file_logger->set_level(to_spdlog_level(impl_->min_level));
+        impl_->file_logger->flush_on(spdlog::level::err);
+        return true;
+    } catch (const spdlog::spdlog_ex&) {
+        impl_->file_logger.reset();
+        return false;
+    }
 }
 
 void Logger::set_listener(LogListener listener) {
-    std::lock_guard lock(mutex_);
-    listener_ = std::move(listener);
+    std::lock_guard lock(impl_->mutex);
+    impl_->listener = std::move(listener);
 }
 
 void Logger::log(LogLevel level, const std::string& source, const std::string& message) {
     LogEntry entry;
     LogListener listener_copy;
+    std::shared_ptr<spdlog::async_logger> file_logger_copy;
 
     {
-        std::lock_guard lock(mutex_);
-        if (static_cast<int>(level) < static_cast<int>(min_level_)) {
+        std::lock_guard lock(impl_->mutex);
+        if (static_cast<int>(level) < static_cast<int>(impl_->min_level)) {
             return;
         }
 
@@ -59,20 +146,17 @@ void Logger::log(LogLevel level, const std::string& source, const std::string& m
         entry.source = source;
         entry.message = message;
 
-        entries_.push_back(entry);
-        if (entries_.size() > max_entries_) {
-            entries_.pop_front();
+        impl_->entries.push_back(entry);
+        if (impl_->entries.size() > impl_->max_entries) {
+            impl_->entries.pop_front();
         }
 
-        if (file_.is_open()) {
-            file_ << "[" << entry.timestamp << "] "
-                  << "[" << log_level_name(entry.level) << "] "
-                  << "[" << entry.source << "] "
-                  << entry.message << "\n";
-            file_.flush();
-        }
+        listener_copy = impl_->listener;
+        file_logger_copy = impl_->file_logger;
+    }
 
-        listener_copy = listener_;
+    if (file_logger_copy) {
+        file_logger_copy->log(to_spdlog_level(level), "[{}] {}", source, message);
     }
 
     if (listener_copy) {
@@ -97,29 +181,24 @@ void Logger::error(const std::string& source, const std::string& message) {
 }
 
 std::vector<LogEntry> Logger::snapshot() const {
-    std::lock_guard lock(mutex_);
-    return {entries_.begin(), entries_.end()};
+    std::lock_guard lock(impl_->mutex);
+    return {impl_->entries.begin(), impl_->entries.end()};
 }
 
 void Logger::clear() {
-    std::lock_guard lock(mutex_);
-    entries_.clear();
+    std::lock_guard lock(impl_->mutex);
+    impl_->entries.clear();
 }
 
-std::string Logger::now_timestamp() {
-    using namespace std::chrono;
-    auto now = system_clock::now();
-    auto ms = duration_cast<milliseconds>(now.time_since_epoch()) % 1000;
-    std::time_t tt = system_clock::to_time_t(now);
-
-    std::tm tm_buf{};
-    localtime_r(&tt, &tm_buf);
-
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03lld",
-                  tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
-                  static_cast<long long>(ms.count()));
-    return buf;
+void Logger::flush() {
+    std::shared_ptr<spdlog::async_logger> file_logger_copy;
+    {
+        std::lock_guard lock(impl_->mutex);
+        file_logger_copy = impl_->file_logger;
+    }
+    if (file_logger_copy) {
+        file_logger_copy->flush();
+    }
 }
 
 } // namespace crux

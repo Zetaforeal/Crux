@@ -1,10 +1,8 @@
 #pragma once
 
 #include <cstddef>
-#include <deque>
-#include <fstream>
 #include <functional>
-#include <mutex>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,11 +29,17 @@ const char* log_level_name(LogLevel level);
 class Logger {
 public:
     explicit Logger(std::size_t max_entries = 4096);
+    ~Logger();
+
+    Logger(const Logger&) = delete;
+    Logger& operator=(const Logger&) = delete;
 
     void set_min_level(LogLevel level);
     LogLevel min_level() const;
 
-    bool set_log_file(const std::string& path);
+    bool set_log_file(const std::string& path,
+                      std::size_t max_file_bytes = 5 * 1024 * 1024,
+                      std::size_t max_files = 3);
     void set_listener(LogListener listener);
 
     void log(LogLevel level, const std::string& source, const std::string& message);
@@ -46,16 +50,11 @@ public:
 
     std::vector<LogEntry> snapshot() const;
     void clear();
+    void flush();
 
 private:
-    static std::string now_timestamp();
-
-    mutable std::mutex mutex_;
-    std::size_t max_entries_;
-    LogLevel min_level_ = LogLevel::Info;
-    std::deque<LogEntry> entries_;
-    std::ofstream file_;
-    LogListener listener_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace crux
