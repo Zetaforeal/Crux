@@ -1,6 +1,38 @@
 cmake_minimum_required(VERSION 4.4)
-project(Crux)
+project(crux LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(Crux main.cpp)
+find_package(Threads REQUIRED)
+
+add_library(crux_core
+    src/App.cpp
+    src/Command_Tree.cpp
+    src/Logger.cpp
+    src/Process_Runner.cpp
+    src/Registry.cpp
+)
+
+target_include_directories(crux_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(crux_core
+    PUBLIC
+        Threads::Threads
+)
+
+if (MSVC)
+    target_compile_options(crux_core PRIVATE /W4)
+else ()
+    target_compile_options(crux_core PRIVATE -Wall -Wextra -Wpedantic)
+endif ()
+
+add_executable(Crux
+    src/main.cpp
+)
+
+target_link_libraries(Crux PRIVATE crux_core)
