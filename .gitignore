@@ -1,0 +1,45 @@
+# ==========================================
+# Crux (C++ / CMake / CLion) .gitignore
+# ==========================================
+
+# --- CMake 构建目录 ---
+cmake-build-*/
+build/
+out/
+
+# --- C/C++ 编译中间文件与产物 ---
+*.o
+*.obj
+*.lo
+*.la
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.pdb
+*.dSYM/
+
+# --- 预编译头与静态分析缓存 ---
+*.gch
+*.pch
+.cache/
+compile_commands.json
+
+# --- IDE 与编辑器配置 ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# --- 运行日志、调试转储与临时文件 ---
+*.log
+core
+core.*
+vgcore.*
+.DS_Store
+Thumbs.db
