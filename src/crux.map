@@ -1,0 +1,6 @@
+{
+    global:
+        crux_*;
+    local:
+        *;
+};

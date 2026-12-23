@@ -6,27 +6,41 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            lib_name: libcrux.so
+            platform_tag: linux_x86_64
+            cmake_extra: ""
+          - os: macos-latest
+            lib_name: libcrux.dylib
+            platform_tag: macosx_11_0_arm64
+            cmake_extra: "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
+
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Configure (Release)
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCRUX_BUILD_EXAMPLES=ON
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCRUX_BUILD_EXAMPLES=ON ${{ matrix.cmake_extra }}
 
       - name: Build all targets
         run: cmake --build build --parallel
 
       - name: Verify C ABI exported symbols
-        run: |
-          leaked=$(nm -D --defined-only build/libcrux.so | awk '$2 == "T" && $3 !~ /^crux_/ { print $3 }')
-          if [ -n "$leaked" ]; then
-            echo "Unexpected exported symbols in libcrux.so:"
-            echo "$leaked"
-            exit 1
-          fi
+        run: bash scripts/check_abi_symbols.sh "build/${{ matrix.lib_name }}"
 
       - name: Run C++ example smoke test
         run: |
@@ -40,15 +54,39 @@ jobs:
 
       - name: Run Python binding & example smoke test
         run: |
-          python3 -m py_compile bindings/python/crux.py examples/python/ping.py
+          python3 -m py_compile bindings/python/crux.py bindings/python/build_wheel.py examples/python/ping.py
           printf 'help\nping\nping --count 2 --interval 0.01 --content "hello py"\nquit\n' \
-            | CRUX_LIB="$PWD/build/libcrux.so" python3 examples/python/ping.py
+            | CRUX_LIB="$PWD/build/${{ matrix.lib_name }}" python3 examples/python/ping.py
 
-      - name: Configure & run ASan/UBSan smoke test
+      - name: Build & verify self-contained Python wheel
+        run: |
+          wheel=$(python3 bindings/python/build_wheel.py \
+            --version 0.0.0.dev0 \
+            --platform-tag "${{ matrix.platform_tag }}" \
+            --lib "build/${{ matrix.lib_name }}" \
+            --out-dir dist)
+          python3 -m pip install --no-deps --no-index --no-cache-dir --disable-pip-version-check \
+            --target .wheel-test "$wheel"
+          printf 'ping --count 2 --content "wheel ok"\nquit\n' \
+            | env -u CRUX_LIB PYTHONPATH=.wheel-test python3 -c '
+          import crux
+          with crux.App("WheelTest") as app:
+              @app.command("ping [--count: int=1] [--content: string=pong]", "ping")
+              def on_ping(ctx):
+                  content = ctx.get_str("content")
+                  for i in range(ctx.get_int("count")):
+                      app.print(f"[{i+1}] {content}")
+              raise SystemExit(app.run())
+          '
+
+      - name: Configure & run ASan/UBSan smoke test (Linux)
+        if: runner.os == 'Linux'
         run: |
           cmake -B build-asan \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCRUX_BUILD_EXAMPLES=ON \
+            -DFETCHCONTENT_SOURCE_DIR_SPDLOG="$PWD/build/_deps/spdlog-src" \
+            -DFETCHCONTENT_SOURCE_DIR_FTXUI="$PWD/build/_deps/ftxui-src" \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build build-asan --target example_ping_cpp --parallel

@@ -254,10 +254,22 @@ bool Command_History::save(const std::string& file_path) const {
     }
 
     std::string tmp_template = file_path + ".tmp.XXXXXX";
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     int fd = ::mkostemp(tmp_template.data(), O_CLOEXEC);
     if (fd < 0) {
         return false;
     }
+#else
+    int fd = ::mkstemp(tmp_template.data());
+    if (fd < 0) {
+        return false;
+    }
+    if (::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+        ::close(fd);
+        ::unlink(tmp_template.c_str());
+        return false;
+    }
+#endif
 
     bool ok = (::fchmod(fd, 0600) == 0);
     if (ok && !payload.empty()) {

@@ -80,18 +80,32 @@ def _load_library_cached(explicit_path: Optional[str]) -> ctypes.CDLL:
         return _bind_symbols(ctypes.CDLL(str(path)))
 
     names = _lib_filenames()
-    parents = Path(__file__).resolve().parents
+    here = Path(__file__).resolve()
+
+    bundled_dir = here.parent / "_libs"
+    search_dirs: list[tuple[Path, bool]] = [(bundled_dir, True)]
+
+    parents = here.parents
     if len(parents) >= 3:
         repo_root = parents[2]
-        for d in (
-            repo_root / "build",
-            repo_root / "cmake-build-debug",
-            repo_root / "cmake-build-release",
-        ):
-            for name in names:
-                candidate = d / name
-                if candidate.is_file():
-                    return _bind_symbols(ctypes.CDLL(str(candidate)))
+        if (repo_root / "CMakeLists.txt").is_file():
+            for rel in ("build", "cmake-build-debug", "cmake-build-release"):
+                search_dirs.append((repo_root / rel, False))
+
+    for directory, strict_bundled in search_dirs:
+        if not directory.is_dir():
+            continue
+        resolved_dir = directory.resolve() if strict_bundled else None
+        for name in names:
+            candidate = directory / name
+            if strict_bundled:
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                if candidate.resolve().parent != resolved_dir:
+                    continue
+            elif not candidate.is_file():
+                continue
+            return _bind_symbols(ctypes.CDLL(str(candidate)))
 
     for name in names:
         try:
@@ -106,7 +120,8 @@ def _load_library_cached(explicit_path: Optional[str]) -> ctypes.CDLL:
 
 
 def _load_library(lib_path: Optional[str] = None) -> ctypes.CDLL:
-    explicit = lib_path or os.environ.get("CRUX_LIB") or None
+    env_lib = None if sys.flags.ignore_environment else os.environ.get("CRUX_LIB")
+    explicit = lib_path or env_lib or None
     return _load_library_cached(explicit)
 
 

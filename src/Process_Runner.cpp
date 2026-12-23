@@ -79,9 +79,23 @@ private:
 
 bool create_pipe_cloexec(UniqueFd& read_end, UniqueFd& write_end) {
     int fds[2]{-1, -1};
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     if (::pipe2(fds, O_CLOEXEC) != 0) {
         return false;
     }
+#else
+    if (::pipe(fds) != 0) {
+        return false;
+    }
+    if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
+        ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+        const int saved_errno = errno;
+        ::close(fds[0]);
+        ::close(fds[1]);
+        errno = saved_errno;
+        return false;
+    }
+#endif
     read_end.reset(fds[0]);
     write_end.reset(fds[1]);
     return true;
@@ -153,7 +167,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
     if (!create_pipe_cloexec(out_r, out_w) ||
         !create_pipe_cloexec(err_r, err_w) ||
         !create_pipe_cloexec(exec_err_r, exec_err_w)) {
-        result.error = std::string("pipe2 failed: ") + std::strerror(errno);
+        result.error = std::string("pipe failed: ") + std::strerror(errno);
         return result;
     }
 
