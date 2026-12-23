@@ -4,11 +4,12 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
-#include <filesystem>
-#include <fstream>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include "crux/Command_Tree.hpp"
 #include "Text_Sanitize.hpp"
 
 namespace crux {
@@ -16,7 +17,7 @@ namespace crux {
 namespace {
 
 constexpr std::size_t kMaxHistoryLineBytes = 16 * 1024;
-constexpr std::uintmax_t kMaxHistoryFileBytes = 1024 * 1024;
+constexpr std::size_t kMaxHistoryFileBytes = 1024 * 1024;
 
 bool is_all_whitespace(std::string_view s) noexcept {
     for (char c : s) {
@@ -25,6 +26,26 @@ bool is_all_whitespace(std::string_view s) noexcept {
         }
     }
     return true;
+}
+
+bool has_leading_space(std::string_view s) noexcept {
+    return !s.empty() && std::isspace(static_cast<unsigned char>(s.front()));
+}
+
+std::optional<std::string> normalize_history_line(std::string_view line) {
+    if (line.empty() || has_leading_space(line)) {
+        return std::nullopt;
+    }
+    if (line.size() > kMaxHistoryLineBytes) {
+        line = line.substr(0, kMaxHistoryLineBytes);
+    }
+
+    std::string clean = detail::sanitize_text(line, /*newline_to_space=*/true, /*keep_tab=*/true);
+    // Re-check after stripping ANSI/control prefixes (e.g. "\x1b[0m secret").
+    if (clean.empty() || has_leading_space(clean) || is_all_whitespace(clean)) {
+        return std::nullopt;
+    }
+    return clean;
 }
 
 bool write_all(int fd, const char* data, std::size_t len) noexcept {
@@ -46,31 +67,44 @@ Command_History::Command_History(std::size_t max_entries)
     : max_entries_(std::max<std::size_t>(max_entries, 1)) {}
 
 void Command_History::push(std::string_view line) {
-    // ignorespace: commands starting with whitespace are never recorded.
-    if (line.empty() || std::isspace(static_cast<unsigned char>(line.front()))) {
-        return;
-    }
-    if (line.size() > kMaxHistoryLineBytes) {
-        line = line.substr(0, kMaxHistoryLineBytes);
-    }
-
-    std::string clean = detail::sanitize_text(line, /*newline_to_space=*/true, /*keep_tab=*/true);
-    if (is_all_whitespace(clean)) {
+    auto clean = normalize_history_line(line);
+    if (!clean) {
         return;
     }
 
     std::lock_guard lock(mu_);
-    std::erase(entries_, clean);
-    entries_.push_back(std::move(clean));
+    const bool was_navigating = (cursor_ < entries_.size());
+
+    auto it = std::find(entries_.begin(), entries_.end(), *clean);
+    if (it != entries_.end()) {
+        const std::size_t idx = static_cast<std::size_t>(it - entries_.begin());
+        entries_.erase(it);
+        if (was_navigating && idx < cursor_) {
+            --cursor_;
+        }
+    }
+
+    entries_.push_back(std::move(*clean));
     if (entries_.size() > max_entries_) {
         entries_.pop_front();
+        if (was_navigating && cursor_ > 0) {
+            --cursor_;
+        }
     }
-    cursor_ = entries_.size();
-    draft_.clear();
+
+    if (!was_navigating) {
+        cursor_ = entries_.size();
+        draft_.clear();
+        navigating_.store(false, std::memory_order_release);
+    } else {
+        cursor_ = std::min(cursor_, entries_.size());
+        navigating_.store(cursor_ < entries_.size(), std::memory_order_release);
+    }
 }
 
 std::optional<std::string> Command_History::prev(std::string_view current_input) {
     std::lock_guard lock(mu_);
+    cursor_ = std::min(cursor_, entries_.size());
     if (entries_.empty() || cursor_ == 0) {
         return std::nullopt;
     }
@@ -79,11 +113,12 @@ std::optional<std::string> Command_History::prev(std::string_view current_input)
     std::string_view prefix = from_bottom ? current_input : std::string_view(draft_);
 
     for (std::size_t i = cursor_; i-- > 0;) {
-        if (prefix.empty() || entries_[i].starts_with(prefix)) {
+        if (entries_[i].starts_with(prefix)) {
             if (from_bottom) {
-                draft_ = std::string(current_input);
+                draft_.assign(current_input);
             }
             cursor_ = i;
+            navigating_.store(true, std::memory_order_release);
             return entries_[cursor_];
         }
     }
@@ -97,48 +132,105 @@ std::optional<std::string> Command_History::next() {
     }
 
     for (std::size_t i = cursor_ + 1; i < entries_.size(); ++i) {
-        if (draft_.empty() || entries_[i].starts_with(draft_)) {
+        if (entries_[i].starts_with(draft_)) {
             cursor_ = i;
             return entries_[cursor_];
         }
     }
 
     cursor_ = entries_.size();
-    return draft_;
+    navigating_.store(false, std::memory_order_release);
+    std::string out = std::move(draft_);
+    draft_.clear();
+    return out;
+}
+
+bool Command_History::is_navigating() const noexcept {
+    return navigating_.load(std::memory_order_acquire);
 }
 
 void Command_History::reset_cursor() {
+    if (!navigating_.load(std::memory_order_acquire)) {
+        return;
+    }
     std::lock_guard lock(mu_);
     cursor_ = entries_.size();
     draft_.clear();
-}
-
-bool Command_History::is_navigating() const {
-    std::lock_guard lock(mu_);
-    return cursor_ < entries_.size();
+    navigating_.store(false, std::memory_order_release);
 }
 
 bool Command_History::load(const std::string& file_path) {
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(file_path, ec) || ec) {
-        return false;
-    }
-    const std::uintmax_t size = std::filesystem::file_size(file_path, ec);
-    if (ec || size > kMaxHistoryFileBytes) {
+    if (file_path.empty()) {
         return false;
     }
 
-    std::ifstream ifs(file_path);
-    if (!ifs.is_open()) {
+    int fd = ::open(file_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
         return false;
     }
 
-    std::string line;
-    while (std::getline(ifs, line)) {
-        if (line.size() <= kMaxHistoryLineBytes) {
-            push(line);
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || static_cast<std::size_t>(st.st_size) > kMaxHistoryFileBytes) {
+        ::close(fd);
+        return false;
+    }
+
+    std::string raw;
+    raw.reserve(static_cast<std::size_t>(st.st_size));
+    char buf[8192];
+    while (true) {
+        ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        if (raw.size() + static_cast<std::size_t>(n) > kMaxHistoryFileBytes) {
+            ::close(fd);
+            return false;
+        }
+        raw.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+
+    // Split lines and deduplicate from newest to oldest in O(file_bytes).
+    std::vector<std::string_view> lines;
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        std::size_t nl = raw.find('\n', pos);
+        std::size_t end = (nl == std::string::npos) ? raw.size() : nl;
+        std::size_t line_end = end;
+        if (line_end > pos && raw[line_end - 1] == '\r') {
+            --line_end;
+        }
+        if (line_end - pos <= kMaxHistoryLineBytes) {
+            lines.emplace_back(raw.data() + pos, line_end - pos);
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+
+    std::vector<std::string> loaded;
+    loaded.reserve(std::min(lines.size(), max_entries_));
+    StringMap<bool> seen;
+
+    for (std::size_t i = lines.size(); i-- > 0 && loaded.size() < max_entries_;) {
+        auto clean = normalize_history_line(lines[i]);
+        if (!clean) continue;
+        if (seen.emplace(*clean, true).second) {
+            loaded.push_back(std::move(*clean));
         }
     }
+    std::reverse(loaded.begin(), loaded.end());
+
+    std::lock_guard lock(mu_);
+    entries_.assign(std::make_move_iterator(loaded.begin()),
+                    std::make_move_iterator(loaded.end()));
+    cursor_ = entries_.size();
+    draft_.clear();
+    navigating_.store(false, std::memory_order_release);
     return true;
 }
 
@@ -147,22 +239,30 @@ bool Command_History::save(const std::string& file_path) const {
         return false;
     }
 
-    std::vector<std::string> copy = snapshot();
-    const std::string tmp_path = file_path + ".tmp." + std::to_string(::getpid());
+    std::string payload;
+    {
+        std::lock_guard lock(mu_);
+        std::size_t total = 0;
+        for (const auto& e : entries_) {
+            total += e.size() + 1;
+        }
+        payload.reserve(total);
+        for (const auto& e : entries_) {
+            payload.append(e);
+            payload.push_back('\n');
+        }
+    }
 
-    int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    std::string tmp_template = file_path + ".tmp.XXXXXX";
+    int fd = ::mkostemp(tmp_template.data(), O_CLOEXEC);
     if (fd < 0) {
         return false;
     }
 
-    bool ok = true;
-    for (const auto& entry : copy) {
-        if (!write_all(fd, entry.data(), entry.size()) || !write_all(fd, "\n", 1)) {
-            ok = false;
-            break;
-        }
+    bool ok = (::fchmod(fd, 0600) == 0);
+    if (ok && !payload.empty()) {
+        ok = write_all(fd, payload.data(), payload.size());
     }
-
     if (ok && ::fsync(fd) != 0) {
         ok = false;
     }
@@ -170,13 +270,8 @@ bool Command_History::save(const std::string& file_path) const {
         ok = false;
     }
 
-    if (!ok) {
-        ::unlink(tmp_path.c_str());
-        return false;
-    }
-
-    if (::rename(tmp_path.c_str(), file_path.c_str()) != 0) {
-        ::unlink(tmp_path.c_str());
+    if (!ok || ::rename(tmp_template.c_str(), file_path.c_str()) != 0) {
+        ::unlink(tmp_template.c_str());
         return false;
     }
     return true;
@@ -192,6 +287,7 @@ void Command_History::clear() {
     entries_.clear();
     cursor_ = 0;
     draft_.clear();
+    navigating_.store(false, std::memory_order_release);
 }
 
 } // namespace crux

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <unistd.h>
 #include <utility>
@@ -53,10 +54,17 @@ App& App::set_log_file(const std::string& path) {
 }
 
 App& App::set_history_file(const std::string& path) {
-    history_file_ = path;
-    if (!path.empty()) {
-        history_.load(path);
+    history_file_.clear();
+    if (path.empty()) {
+        return *this;
     }
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (exists && !history_.load(path)) {
+        logger_.warn(name_, "Failed to load history file (auto-save disabled to avoid overwriting): " + path);
+        return *this;
+    }
+    history_file_ = path;
     return *this;
 }
 
@@ -277,10 +285,8 @@ int App::run() {
         }
     }
 
-    if (!history_file_.empty()) {
-        if (!history_.save(history_file_)) {
-            logger_.warn(name_, "Failed to save history file: " + history_file_);
-        }
+    if (!history_file_.empty() && !history_.save(history_file_)) {
+        logger_.warn(name_, "Failed to save history file: " + history_file_);
     }
 
     logger_.info(name_, "Application exiting");
