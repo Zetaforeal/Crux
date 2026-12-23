@@ -73,7 +73,6 @@ std::vector<Token> tokenize(std::string_view input) {
                 }
             }
             tok.end = i;
-            tok.raw = input.substr(tok.start, tok.end - tok.start);
             tok.unclosed_quote = !closed;
         } else {
             while (i < n && !is_ascii_space(input[i])) {
@@ -380,17 +379,9 @@ void merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child, s
 
 struct CursorTarget {
     std::size_t token_index = 0;
-    std::string query_owned;
-    std::size_t query_start = 0;
-    std::size_t query_len = 0;
-    bool use_owned = false;
+    std::string query;
     std::size_t replace_start = 0;
     std::size_t replace_end = 0;
-
-    std::string_view query(std::string_view input) const noexcept {
-        return use_owned ? std::string_view(query_owned)
-                         : input.substr(query_start, query_len);
-    }
 };
 
 CursorTarget resolve_cursor_target(std::string_view input,
@@ -416,14 +407,11 @@ CursorTarget resolve_cursor_target(std::string_view input,
             target.replace_start = tok.start;
             target.replace_end = tok.end;
             if (!tok.quoted) {
-                target.query_start = tok.start;
-                target.query_len = clamped - tok.start;
-                target.use_owned = false;
+                target.query = std::string(input.substr(tok.start, clamped - tok.start));
             } else {
                 auto sub = tokenize(input.substr(tok.start, clamped - tok.start));
                 if (!sub.empty()) {
-                    target.query_owned = std::move(sub[0].unescaped);
-                    target.use_owned = true;
+                    target.query = std::move(sub[0].unescaped);
                 }
             }
             return target;
@@ -612,7 +600,7 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
 
     if (tokens.empty()) {
         if (need_suggestions) {
-            collect_suggestions(root_, target.query(input), target.replace_start, target.replace_end, result.suggestions);
+            collect_suggestions(root_, target.query, target.replace_start, target.replace_end, result.suggestions);
         }
         result.error_message = "Empty command";
         result.error_pos = 0;
@@ -629,7 +617,7 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
 
     for (std::size_t idx = 0; idx < tokens.size(); ++idx) {
         if (need_suggestions && !suggestions_collected && idx == target.token_index) {
-            collect_suggestions(*cur, target.query(input), target.replace_start, target.replace_end, result.suggestions);
+            collect_suggestions(*cur, target.query, target.replace_start, target.replace_end, result.suggestions);
             suggestions_collected = true;
             if (!need_spans && !need_context) {
                 return result;
@@ -716,14 +704,13 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
     }
 
     if (need_suggestions && !suggestions_collected && target.token_index == tokens.size()) {
-        collect_suggestions(*cur, target.query(input), target.replace_start, target.replace_end, result.suggestions);
+        collect_suggestions(*cur, target.query, target.replace_start, target.replace_end, result.suggestions);
     }
 
     if (cur->action) {
         result.ok = true;
         result.matched_node = cur;
     } else {
-        result.ok = false;
         result.error_pos = input.size();
         result.error_message = "Incomplete command";
     }
@@ -822,11 +809,6 @@ bool CompletionSession::step(const Command_Tree& tree,
         active_ = true;
         apply_current(input, cursor);
         return true;
-    }
-
-    if (candidates_.empty()) {
-        reset();
-        return false;
     }
 
     const std::size_t n = candidates_.size();

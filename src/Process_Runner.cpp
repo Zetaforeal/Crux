@@ -1,6 +1,5 @@
 #include "crux/Process_Runner.hpp"
 
-#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -17,20 +16,10 @@ namespace {
 class UniqueFd {
 public:
     UniqueFd() = default;
-    explicit UniqueFd(int fd) : fd_(fd) {}
     ~UniqueFd() { reset(); }
 
     UniqueFd(const UniqueFd&) = delete;
     UniqueFd& operator=(const UniqueFd&) = delete;
-
-    UniqueFd(UniqueFd&& other) noexcept : fd_(other.fd_) { other.fd_ = -1; }
-    UniqueFd& operator=(UniqueFd&& other) noexcept {
-        if (this != &other) {
-            reset(other.fd_);
-            other.fd_ = -1;
-        }
-        return *this;
-    }
 
     int get() const noexcept { return fd_; }
 
@@ -221,7 +210,6 @@ ProcessResult run_process(const std::vector<std::string>& argv,
 
     if (n_err == static_cast<ssize_t>(sizeof(child_errno))) {
         reaper.wait();
-        result.launched = false;
         result.error = "Failed to execute '" + argv[0] + "': " + std::strerror(child_errno);
         return result;
     }
@@ -243,6 +231,12 @@ ProcessResult run_process(const std::vector<std::string>& argv,
     const auto start_time = std::chrono::steady_clock::now();
     bool need_terminate = false;
 
+    auto mark_timeout = [&]() {
+        result.timed_out = true;
+        result.error = "Process timed out after " + std::to_string(limits.timeout_ms) + " ms";
+        need_terminate = true;
+    };
+
     while (open_count > 0) {
         int poll_timeout = -1;
         if (limits.timeout_ms > 0) {
@@ -250,9 +244,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
                                std::chrono::steady_clock::now() - start_time)
                                .count();
             if (elapsed >= limits.timeout_ms) {
-                result.timed_out = true;
-                result.error = "Process timed out after " + std::to_string(limits.timeout_ms) + " ms";
-                need_terminate = true;
+                mark_timeout();
                 break;
             }
             poll_timeout = static_cast<int>(limits.timeout_ms - elapsed);
@@ -265,9 +257,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
             break;
         }
         if (ready == 0) {
-            result.timed_out = true;
-            result.error = "Process timed out after " + std::to_string(limits.timeout_ms) + " ms";
-            need_terminate = true;
+            mark_timeout();
             break;
         }
 

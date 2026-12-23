@@ -120,36 +120,34 @@ void register_external(Command_Tree& tree,
         return;
     }
 
-    auto make_runner = [base_argv = cmd.exec_argv, sink, end_opts = cmd.end_of_options](bool has_extra_args) {
-        return [base_argv, sink, end_opts, has_extra_args](const CommandContext& ctx) {
-            std::vector<std::string> full_argv = base_argv;
-            if (has_extra_args && ctx.has("args")) {
-                auto extra = split_shell_words(ctx.get_string("args"));
-                if (!extra.empty()) {
-                    if (end_opts) {
-                        full_argv.emplace_back("--");
-                    }
-                    full_argv.insert(full_argv.end(), extra.begin(), extra.end());
+    auto runner = [base_argv = cmd.exec_argv, sink, end_opts = cmd.end_of_options](const CommandContext& ctx) {
+        std::vector<std::string> full_argv = base_argv;
+        if (ctx.has("args")) {
+            auto extra = split_shell_words(ctx.get_string("args"));
+            if (!extra.empty()) {
+                if (end_opts) {
+                    full_argv.emplace_back("--");
                 }
+                full_argv.insert(full_argv.end(), extra.begin(), extra.end());
             }
+        }
 
-            ProcessResult res = run_process(full_argv, sink.on_stdout, sink.on_stderr);
-            if ((!res.launched || res.timed_out || res.output_truncated) && sink.on_stderr) {
-                sink.on_stderr(res.error);
-            } else if (res.exit_code != 0 && sink.on_stderr) {
-                sink.on_stderr("Exited with code " + std::to_string(res.exit_code));
-            }
-        };
+        ProcessResult res = run_process(full_argv, sink.on_stdout, sink.on_stderr);
+        if ((!res.launched || res.timed_out || res.output_truncated) && sink.on_stderr) {
+            sink.on_stderr(res.error);
+        } else if (res.exit_code != 0 && sink.on_stderr) {
+            sink.on_stderr("Exited with code " + std::to_string(res.exit_code));
+        }
     };
 
     CommandBuilder leaf = literal(cmd.path.back())
         .desc(cmd.description)
-        .executes(make_runner(false));
+        .executes(runner);
 
     if (cmd.allow_args) {
         leaf.then(arg_greedy("args")
             .desc(cmd.description)
-            .executes(make_runner(true)));
+            .executes(runner));
     }
 
     for (std::size_t i = cmd.path.size() - 1; i > 0; --i) {

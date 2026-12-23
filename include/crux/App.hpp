@@ -11,6 +11,8 @@ namespace crux {
 
 using ConsoleSink = std::function<void(const std::string& line, bool is_error)>;
 
+struct ExternalCommand;
+
 class App {
 public:
     explicit App(std::string name);
@@ -38,6 +40,7 @@ public:
 
 private:
     void register_builtins();
+    void register_bound(const ExternalCommand& cmd);
 
     std::string name_;
     Logger logger_;
