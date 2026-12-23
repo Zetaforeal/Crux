@@ -1,11 +1,13 @@
 #include "crux/Process_Runner.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -106,32 +108,85 @@ void emit_lines(std::string& buffer,
                 ssize_t len,
                 std::size_t max_line_bytes,
                 const LineCallback& cb) {
-    buffer.append(data, static_cast<std::size_t>(len));
-    std::size_t pos = 0;
-    while (true) {
-        std::size_t nl = buffer.find('\n', pos);
-        if (nl == std::string::npos) {
-            break;
-        }
-        std::size_t line_end = nl;
-        if (line_end > pos && buffer[line_end - 1] == '\r') {
-            --line_end;
-        }
-        if (cb) {
-            cb(buffer.substr(pos, line_end - pos));
-        }
-        pos = nl + 1;
-    }
-    if (pos > 0) {
-        buffer.erase(0, pos);
+    if (len <= 0) {
+        return;
     }
 
-    // Flush overlong lines without '\n' to bound memory usage.
-    while (max_line_bytes > 0 && buffer.size() >= max_line_bytes) {
-        if (cb) {
-            cb(buffer.substr(0, max_line_bytes));
+    auto emit_chunked = [&](std::string_view line) {
+        if (!cb) return;
+        if (max_line_bytes == 0 || line.size() <= max_line_bytes) {
+            cb(std::string(line));
+            return;
         }
-        buffer.erase(0, max_line_bytes);
+        std::size_t off = 0;
+        while (off < line.size()) {
+            const std::size_t take = std::min(max_line_bytes, line.size() - off);
+            cb(std::string(line.substr(off, take)));
+            off += take;
+        }
+    };
+
+    auto flush_overlong_buffer = [&]() {
+        if (max_line_bytes == 0 || buffer.size() < max_line_bytes) {
+            return;
+        }
+        std::size_t off = 0;
+        while (buffer.size() - off >= max_line_bytes) {
+            if (cb) {
+                cb(buffer.substr(off, max_line_bytes));
+            }
+            off += max_line_bytes;
+        }
+        if (off > 0) {
+            buffer.erase(0, off);
+        }
+    };
+
+    std::string_view sv(data, static_cast<std::size_t>(len));
+
+    if (!buffer.empty()) {
+        const std::size_t nl = sv.find('\n');
+        if (nl == std::string_view::npos) {
+            buffer.append(sv);
+            flush_overlong_buffer();
+            return;
+        }
+        buffer.append(sv.data(), nl);
+        if (!buffer.empty() && buffer.back() == '\r') {
+            buffer.pop_back();
+        }
+        emit_chunked(buffer);
+        buffer.clear();
+        sv.remove_prefix(nl + 1);
+    }
+
+    while (!sv.empty()) {
+        const std::size_t nl = sv.find('\n');
+        if (nl == std::string_view::npos) {
+            break;
+        }
+        std::string_view line = sv.substr(0, nl);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        emit_chunked(line);
+        sv.remove_prefix(nl + 1);
+    }
+
+    if (!sv.empty()) {
+        if (max_line_bytes > 0 && sv.size() >= max_line_bytes) {
+            std::size_t off = 0;
+            while (sv.size() - off >= max_line_bytes) {
+                if (cb) {
+                    cb(std::string(sv.substr(off, max_line_bytes)));
+                }
+                off += max_line_bytes;
+            }
+            sv.remove_prefix(off);
+        }
+        if (!sv.empty()) {
+            buffer.append(sv);
+        }
     }
 }
 
@@ -240,7 +295,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
     const LineCallback* callbacks[2] = {&on_stdout, &on_stderr};
     int open_count = 2;
     std::size_t total_bytes = 0;
-    char chunk[4096];
+    char chunk[16384];
 
     const auto start_time = std::chrono::steady_clock::now();
     bool need_terminate = false;

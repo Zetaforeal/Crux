@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_set>
 
 #include "crux/Command_Tree.hpp"
 #include "Text_Sanitize.hpp"
@@ -213,14 +214,20 @@ bool Command_History::load(const std::string& file_path) {
     }
 
     std::vector<std::string> loaded;
-    loaded.reserve(std::min(lines.size(), max_entries_));
-    StringMap<bool> seen;
+    const std::size_t cap = std::min(lines.size(), max_entries_);
+    loaded.reserve(cap);
+    {
+        std::unordered_set<std::string_view> seen;
+        seen.reserve(cap);
 
-    for (std::size_t i = lines.size(); i-- > 0 && loaded.size() < max_entries_;) {
-        auto clean = normalize_history_line(lines[i]);
-        if (!clean) continue;
-        if (seen.emplace(*clean, true).second) {
-            loaded.push_back(std::move(*clean));
+        for (std::size_t i = lines.size(); i-- > 0 && loaded.size() < cap;) {
+            auto clean = normalize_history_line(lines[i]);
+            if (!clean) continue;
+            if (!seen.contains(*clean)) {
+                loaded.push_back(std::move(*clean));
+                // loaded is reserved up to cap, so string addresses stay stable until reverse().
+                seen.emplace(loaded.back());
+            }
         }
     }
     std::reverse(loaded.begin(), loaded.end());

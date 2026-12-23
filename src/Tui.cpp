@@ -90,38 +90,52 @@ ftxui::Element render_highlighted_input(const std::string& input,
 
     cursor = std::min(cursor, input.size());
 
-    std::vector<std::optional<HighlightKind>> char_kind(input.size());
-    for (const auto& sp : spans) {
-        const std::size_t end = std::min(sp.end, input.size());
-        for (std::size_t i = sp.start; i < end; ++i) {
-            char_kind[i] = sp.kind;
-        }
-    }
-
     Elements elems;
-    std::size_t i = 0;
-    while (i < input.size()) {
-        const std::size_t next = utf8_next(input, i);
-        if (i == cursor) {
-            Element ch = text(input.substr(i, next - i)) | inverted;
-            if (char_kind[i]) ch = ch | style_for_highlight(*char_kind[i]);
-            elems.push_back(std::move(ch));
-            i = next;
+    elems.reserve(spans.size() * 2 + 3);
+
+    auto emit_segment = [&](std::size_t seg_start,
+                            std::size_t seg_end,
+                            std::optional<HighlightKind> kind) {
+        if (seg_start >= seg_end) return;
+
+        auto make_styled = [&](std::size_t from, std::size_t to, bool is_cursor) {
+            Element el = text(input.substr(from, to - from));
+            if (is_cursor) el = el | inverted;
+            if (kind) el = el | style_for_highlight(*kind);
+            elems.push_back(std::move(el));
+        };
+
+        if (cursor >= seg_start && cursor < seg_end) {
+            if (cursor > seg_start) {
+                make_styled(seg_start, cursor, false);
+            }
+            const std::size_t cur_end = std::min(utf8_next(input, cursor), seg_end);
+            make_styled(cursor, cur_end, true);
+            if (cur_end < seg_end) {
+                make_styled(cur_end, seg_end, false);
+            }
+        } else {
+            make_styled(seg_start, seg_end, false);
+        }
+    };
+
+    // One-dimensional scanline over ordered, non-overlapping spans: O(|spans|) extra space O(1).
+    std::size_t pos = 0;
+    for (const auto& sp : spans) {
+        const std::size_t s = std::min(sp.start, input.size());
+        const std::size_t e = std::min(sp.end, input.size());
+        if (e <= pos || s >= e) {
             continue;
         }
-
-        const auto kind = char_kind[i];
-        std::size_t run_end = next;
-        while (run_end < input.size() && run_end != cursor && char_kind[run_end] == kind) {
-            run_end = utf8_next(input, run_end);
+        const std::size_t seg_start = std::max(s, pos);
+        if (seg_start > pos) {
+            emit_segment(pos, seg_start, std::nullopt);
         }
-
-        Element chunk = text(input.substr(i, run_end - i));
-        if (kind) {
-            chunk = chunk | style_for_highlight(*kind);
-        }
-        elems.push_back(std::move(chunk));
-        i = run_end;
+        emit_segment(seg_start, e, sp.kind);
+        pos = e;
+    }
+    if (pos < input.size()) {
+        emit_segment(pos, input.size(), std::nullopt);
     }
 
     if (cursor >= input.size()) {
@@ -257,13 +271,14 @@ int run_tui(const TuiHooks& hooks) {
     CompletionSession completion;
     std::atomic<bool> cmd_running{false};
 
-    std::string cached_input;
+    std::uint64_t input_version = 1;
+    std::uint64_t cached_version = 0;
     std::size_t cached_cursor = std::string::npos;
     ParseResult cached_analysis;
 
     auto get_analysis = [&]() -> const ParseResult& {
-        if (input != cached_input || cursor != cached_cursor) {
-            cached_input = input;
+        if (input_version != cached_version || cursor != cached_cursor) {
+            cached_version = input_version;
             cached_cursor = cursor;
             cached_analysis = hooks.tree->analyze(input, cursor, false);
         }
@@ -271,10 +286,7 @@ int run_tui(const TuiHooks& hooks) {
     };
 
     auto push_console = [&](const std::string& line, LineKind kind) {
-        std::string safe = detail::sanitize_text(line, false, true);
-        if (safe.size() > kMaxConsoleLineBytes) {
-            safe.resize(kMaxConsoleLineBytes);
-        }
+        std::string safe = detail::sanitize_text(line, false, true, kMaxConsoleLineBytes);
         {
             std::lock_guard lock(state_mu);
             console_lines.push_back(ConsoleLine{std::move(safe), kind});
@@ -390,9 +402,9 @@ int run_tui(const TuiHooks& hooks) {
                         text(item.text) | color(Color::White) | bold,
                     }));
                 } else if (item.kind == LineKind::Error) {
-                    out_elems.push_back(text("   " + item.text) | color(Color::RedLight));
+                    out_elems.push_back(hbox({text("   "), text(item.text)}) | color(Color::RedLight));
                 } else {
-                    out_elems.push_back(text("   " + item.text) | color(Color::GrayLight));
+                    out_elems.push_back(hbox({text("   "), text(item.text)}) | color(Color::GrayLight));
                 }
             }
         }
@@ -508,10 +520,7 @@ int run_tui(const TuiHooks& hooks) {
             auto has_insertable_suggestions = [&]() -> bool {
                 if (input.empty()) return false;
                 const ParseResult& analysis = get_analysis();
-                for (const auto& s : analysis.suggestions) {
-                    if (s.insertable) return true;
-                }
-                return false;
+                return !analysis.suggestions.empty() && analysis.suggestions[0].insertable;
             };
 
             if (completion.is_active() || (!history_active && has_insertable_suggestions())) {
@@ -521,6 +530,7 @@ int run_tui(const TuiHooks& hooks) {
                 } else {
                     completion.tab_next(*hooks.tree, input, cursor);
                 }
+                ++input_version;
                 return true;
             }
 
@@ -529,6 +539,7 @@ int run_tui(const TuiHooks& hooks) {
                 if (entry) {
                     input = std::move(*entry);
                     cursor = input.size();
+                    ++input_version;
                 }
             }
             return true;
@@ -540,6 +551,7 @@ int run_tui(const TuiHooks& hooks) {
             } else {
                 completion.tab_prev(*hooks.tree, input, cursor);
             }
+            ++input_version;
             return true;
         }
         if (event == Event::Return) {
@@ -548,6 +560,7 @@ int run_tui(const TuiHooks& hooks) {
             std::string cmd = std::move(input);
             input.clear();
             cursor = 0;
+            ++input_version;
             {
                 std::lock_guard lock(state_mu);
                 scroll_offset = 0;
@@ -573,6 +586,7 @@ int run_tui(const TuiHooks& hooks) {
         if (handle_edit_event(event, input, cursor)) {
             completion.reset();
             reset_history();
+            ++input_version;
             return true;
         }
         return false;

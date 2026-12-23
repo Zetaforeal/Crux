@@ -239,11 +239,103 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
         return score;
     }
 
-    int score = 0;
+    // Fast O(N) subsequence check + tightest lossless window [first_pos, last_pos].
     std::size_t qi = 0;
-    std::optional<std::size_t> prev_match;
-
+    std::size_t first_pos = candidate.size();
     for (std::size_t ci = 0; ci < candidate.size() && qi < query.size(); ++ci) {
+        if (to_lower_ascii(candidate[ci]) == to_lower_ascii(query[qi])) {
+            if (qi == 0) {
+                first_pos = ci;
+            }
+            ++qi;
+        }
+    }
+    if (qi != query.size()) {
+        return std::nullopt;
+    }
+
+    const char last_q_lo = to_lower_ascii(query.back());
+    std::size_t last_pos = candidate.size() - 1;
+    while (last_pos > first_pos && to_lower_ascii(candidate[last_pos]) != last_q_lo) {
+        --last_pos;
+    }
+
+    const std::size_t m = query.size();
+    const std::size_t w = last_pos - first_pos + 1;
+    constexpr std::size_t kMaxDpWindow = 256;
+    constexpr std::size_t kMaxDpWork = 4096;
+
+    if (w <= kMaxDpWindow && m * w <= kMaxDpWork) {
+        constexpr int kNegInf = -100000000;
+        int prev_dp[kMaxDpWindow];
+        int curr_dp[kMaxDpWindow];
+
+        auto char_bonus = [&](std::size_t ci, std::size_t qidx) noexcept -> int {
+            int bonus = 0;
+            if (is_word_boundary(candidate, ci)) {
+                bonus += 25;
+            }
+            if (candidate[ci] == query[qidx]) {
+                bonus += 2;
+            }
+            return bonus;
+        };
+
+        const char q0_lo = to_lower_ascii(query[0]);
+        for (std::size_t j = 0; j < w; ++j) {
+            const std::size_t ci = first_pos + j;
+            if (to_lower_ascii(candidate[ci]) == q0_lo) {
+                const int lead = static_cast<int>(std::min<std::size_t>(ci, 1000));
+                prev_dp[j] = char_bonus(ci, 0) - lead;
+            } else {
+                prev_dp[j] = kNegInf;
+            }
+        }
+
+        for (std::size_t i = 1; i < m; ++i) {
+            const char qi_lo = to_lower_ascii(query[i]);
+            int best_gap = kNegInf;
+            for (std::size_t j = 0; j < w; ++j) {
+                if (j >= 2 && prev_dp[j - 2] > kNegInf / 2) {
+                    const int cand_gap = prev_dp[j - 2] + static_cast<int>(j - 2);
+                    if (cand_gap > best_gap) {
+                        best_gap = cand_gap;
+                    }
+                }
+                const std::size_t ci = first_pos + j;
+                if (j < i || to_lower_ascii(candidate[ci]) != qi_lo) {
+                    curr_dp[j] = kNegInf;
+                    continue;
+                }
+                int best = kNegInf;
+                if (prev_dp[j - 1] > kNegInf / 2) {
+                    best = prev_dp[j - 1] + 15;
+                }
+                if (best_gap > kNegInf / 2) {
+                    const int via_gap = best_gap - static_cast<int>(j - 1);
+                    if (via_gap > best) {
+                        best = via_gap;
+                    }
+                }
+                curr_dp[j] = (best > kNegInf / 2) ? (best + char_bonus(ci, i)) : kNegInf;
+            }
+            std::copy_n(curr_dp, w, prev_dp);
+        }
+
+        int best_total = kNegInf;
+        for (std::size_t j = m - 1; j < w; ++j) {
+            if (prev_dp[j] > best_total) {
+                best_total = prev_dp[j];
+            }
+        }
+        return (best_total > kNegInf / 2) ? std::optional<int>(best_total) : std::nullopt;
+    }
+
+    // Greedy fallback for unusually long candidates/queries.
+    int score = 0;
+    qi = 0;
+    std::optional<std::size_t> prev_match;
+    for (std::size_t ci = first_pos; ci <= last_pos && qi < m; ++ci) {
         if (to_lower_ascii(candidate[ci]) == to_lower_ascii(query[qi])) {
             if (is_word_boundary(candidate, ci)) {
                 score += 25;
@@ -265,10 +357,6 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
             prev_match = ci;
             ++qi;
         }
-    }
-
-    if (qi != query.size()) {
-        return std::nullopt;
     }
     return score;
 }
@@ -548,83 +636,104 @@ std::string quote_if_needed(const std::string& text) {
 } // namespace
 
 void CommandContext::set(std::string_view name, ArgValue value) {
-    if (auto it = args_.find(name); it != args_.end()) {
-        it->second = std::move(value);
-        return;
+    for (auto& [k, v] : args_) {
+        if (k == name) {
+            v = std::move(value);
+            return;
+        }
     }
-    args_.emplace(std::string(name), std::move(value));
+    args_.emplace_back(std::string(name), std::move(value));
 }
 
 bool CommandContext::try_set(std::string_view name, const ArgValue& value) {
-    if (args_.contains(name)) {
-        return false;
+    for (const auto& [k, _] : args_) {
+        if (k == name) {
+            return false;
+        }
     }
-    args_.emplace(std::string(name), value);
+    args_.emplace_back(std::string(name), value);
     return true;
 }
 
 bool CommandContext::has(std::string_view name) const {
-    return args_.contains(name);
+    for (const auto& [k, _] : args_) {
+        if (k == name) return true;
+    }
+    return false;
 }
 
 std::int64_t CommandContext::get_int(std::string_view name) const {
-    auto it = args_.find(name);
-    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
-    return std::get<std::int64_t>(it->second);
+    for (const auto& [k, v] : args_) {
+        if (k == name) return std::get<std::int64_t>(v);
+    }
+    throw std::out_of_range("Missing argument: " + std::string(name));
 }
 
 double CommandContext::get_double(std::string_view name) const {
-    auto it = args_.find(name);
-    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
-    return std::get<double>(it->second);
+    for (const auto& [k, v] : args_) {
+        if (k == name) return std::get<double>(v);
+    }
+    throw std::out_of_range("Missing argument: " + std::string(name));
 }
 
 bool CommandContext::get_bool(std::string_view name) const {
-    auto it = args_.find(name);
-    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
-    return std::get<bool>(it->second);
+    for (const auto& [k, v] : args_) {
+        if (k == name) return std::get<bool>(v);
+    }
+    throw std::out_of_range("Missing argument: " + std::string(name));
 }
 
 const std::string& CommandContext::get_string(std::string_view name) const {
-    auto it = args_.find(name);
-    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
-    return std::get<std::string>(it->second);
+    for (const auto& [k, v] : args_) {
+        if (k == name) return std::get<std::string>(v);
+    }
+    throw std::out_of_range("Missing argument: " + std::string(name));
 }
 
 bool CommandContext::try_get_int(std::string_view name, std::int64_t& out) const noexcept {
-    auto it = args_.find(name);
-    if (it == args_.end()) return false;
-    if (const auto* v = std::get_if<std::int64_t>(&it->second)) {
-        out = *v;
-        return true;
+    for (const auto& [k, v] : args_) {
+        if (k == name) {
+            if (const auto* p = std::get_if<std::int64_t>(&v)) {
+                out = *p;
+                return true;
+            }
+            return false;
+        }
     }
     return false;
 }
 
 bool CommandContext::try_get_double(std::string_view name, double& out) const noexcept {
-    auto it = args_.find(name);
-    if (it == args_.end()) return false;
-    if (const auto* v = std::get_if<double>(&it->second)) {
-        out = *v;
-        return true;
+    for (const auto& [k, v] : args_) {
+        if (k == name) {
+            if (const auto* p = std::get_if<double>(&v)) {
+                out = *p;
+                return true;
+            }
+            return false;
+        }
     }
     return false;
 }
 
 bool CommandContext::try_get_bool(std::string_view name, bool& out) const noexcept {
-    auto it = args_.find(name);
-    if (it == args_.end()) return false;
-    if (const auto* v = std::get_if<bool>(&it->second)) {
-        out = *v;
-        return true;
+    for (const auto& [k, v] : args_) {
+        if (k == name) {
+            if (const auto* p = std::get_if<bool>(&v)) {
+                out = *p;
+                return true;
+            }
+            return false;
+        }
     }
     return false;
 }
 
 const std::string* CommandContext::try_get_string(std::string_view name) const noexcept {
-    auto it = args_.find(name);
-    if (it == args_.end()) return nullptr;
-    return std::get_if<std::string>(&it->second);
+    for (const auto& [k, v] : args_) {
+        if (k == name) return std::get_if<std::string>(&v);
+    }
+    return nullptr;
 }
 
 CommandBuilder::CommandBuilder(std::unique_ptr<CommandNode> node)
@@ -1105,7 +1214,11 @@ bool CompletionSession::step(const Command_Tree& tree,
 
     if (!active_) {
         candidates_ = tree.suggest(input, cursor);
-        std::erase_if(candidates_, [](const Suggestion& s) { return !s.insertable; });
+        // sort_suggestions places all insertable candidates first.
+        auto first_non_insertable = std::partition_point(
+            candidates_.begin(), candidates_.end(),
+            [](const Suggestion& s) { return s.insertable; });
+        candidates_.erase(first_non_insertable, candidates_.end());
         if (candidates_.empty()) {
             return false;
         }

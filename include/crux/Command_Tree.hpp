@@ -75,7 +75,7 @@ public:
     const std::string* try_get_string(std::string_view name) const noexcept;
 
 private:
-    StringMap<ArgValue> args_;
+    std::vector<std::pair<std::string, ArgValue>> args_;
 };
 
 using CommandHandler = std::function<void(const CommandContext&)>;

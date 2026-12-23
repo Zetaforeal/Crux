@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <mutex>
@@ -33,16 +34,30 @@ std::string now_timestamp() {
     using namespace std::chrono;
     auto now = system_clock::now();
     auto ms = duration_cast<milliseconds>(now.time_since_epoch()) % 1000;
-    std::time_t tt = system_clock::to_time_t(now);
+    if (ms.count() < 0) {
+        ms += milliseconds(1000);
+    }
+    const std::time_t tt = system_clock::to_time_t(now);
 
-    std::tm tm_buf{};
-    localtime_r(&tt, &tm_buf);
+    thread_local std::time_t cached_sec = -1;
+    thread_local char cached_prefix[10] = "00:00:00.";
 
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03lld",
-                  tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
-                  static_cast<long long>(ms.count()));
-    return buf;
+    if (tt != cached_sec) {
+        std::tm tm_buf{};
+        localtime_r(&tt, &tm_buf);
+        std::snprintf(cached_prefix, sizeof(cached_prefix), "%02d:%02d:%02d.",
+                      tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+        cached_sec = tt;
+    }
+
+    char buf[13];
+    std::memcpy(buf, cached_prefix, 9);
+    const int m = static_cast<int>(ms.count());
+    buf[9]  = static_cast<char>('0' + (m / 100));
+    buf[10] = static_cast<char>('0' + ((m / 10) % 10));
+    buf[11] = static_cast<char>('0' + (m % 10));
+    buf[12] = '\0';
+    return std::string(buf, 12);
 }
 
 } // namespace
@@ -156,7 +171,11 @@ void Logger::log(LogLevel level, std::string_view source, std::string_view messa
         listener_copy = impl_->listener;
         file_logger_copy = impl_->file_logger;
 
-        if (!listener_copy && !file_logger_copy) {
+        if (file_logger_copy) {
+            file_logger_copy->log(to_spdlog_level(level), "[{}] {}", entry.source, entry.message);
+        }
+
+        if (!listener_copy) {
             impl_->entries.push_back(std::move(entry));
         } else {
             impl_->entries.push_back(entry);
@@ -165,10 +184,6 @@ void Logger::log(LogLevel level, std::string_view source, std::string_view messa
             impl_->entries.pop_front();
         }
         impl_->revision.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    if (file_logger_copy) {
-        file_logger_copy->log(to_spdlog_level(level), "[{}] {}", entry.source, entry.message);
     }
 
     if (listener_copy) {

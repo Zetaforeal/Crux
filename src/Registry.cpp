@@ -364,6 +364,7 @@ std::optional<CompiledArg> compile_arg_template(std::string_view tmpl,
         }
     };
 
+    std::size_t cached_close = 0;
     while (pos < tmpl.size()) {
         const std::size_t brace = tmpl.find('{', pos);
         if (brace == std::string_view::npos) {
@@ -371,7 +372,10 @@ std::optional<CompiledArg> compile_arg_template(std::string_view tmpl,
             break;
         }
 
-        const std::size_t close = tmpl.find('}', brace + 1);
+        if (cached_close <= brace) {
+            cached_close = tmpl.find('}', brace + 1);
+        }
+        const std::size_t close = cached_close;
         if (close == std::string_view::npos) {
             append_literal(tmpl.substr(pos));
             break;
@@ -407,30 +411,37 @@ std::optional<CompiledArg> compile_arg_template(std::string_view tmpl,
 }
 
 bool append_context_arg(std::string& out, const CommandContext& ctx, const ArgRef& ref) {
-    if (!ctx.has(ref.name)) {
-        return false;
-    }
     switch (ref.type) {
         case ArgType::Int: {
+            std::int64_t val = 0;
+            if (!ctx.try_get_int(ref.name, val)) return false;
             char buf[32];
-            auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), ctx.get_int(ref.name));
+            auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), val);
             if (ec == std::errc{}) {
                 out.append(buf, ptr);
             }
             return true;
         }
         case ArgType::Double: {
-            out += detail::format_double_compact(ctx.get_double(ref.name));
+            double val = 0.0;
+            if (!ctx.try_get_double(ref.name, val)) return false;
+            out += detail::format_double_compact(val);
             return true;
         }
-        case ArgType::Bool:
-            out.append(ctx.get_bool(ref.name) ? "true" : "false");
+        case ArgType::Bool: {
+            bool val = false;
+            if (!ctx.try_get_bool(ref.name, val)) return false;
+            out.append(val ? "true" : "false");
             return true;
+        }
         case ArgType::String:
         case ArgType::Enum:
-        case ArgType::GreedyString:
-            out.append(ctx.get_string(ref.name));
+        case ArgType::GreedyString: {
+            const std::string* val = ctx.try_get_string(ref.name);
+            if (!val) return false;
+            out.append(*val);
             return true;
+        }
     }
     return false;
 }
