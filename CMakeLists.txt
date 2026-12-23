@@ -79,11 +79,11 @@ if (NOT MSVC)
     endif ()
 endif ()
 
-add_executable(Crux
+add_executable(crux_cli
     src/main.cpp
 )
 
-target_link_libraries(Crux PRIVATE crux_core)
+target_link_libraries(crux_cli PRIVATE crux_core)
 
 option(CRUX_BUILD_EXAMPLES "Build Crux examples" ON)
 if (CRUX_BUILD_EXAMPLES)

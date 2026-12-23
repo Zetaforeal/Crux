@@ -30,7 +30,7 @@ cmake --build build --parallel
 Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `perf:`, `ci:`).
 
 Before submitting a PR:
-- [ ] All targets build cleanly (`Crux`, `crux`, `example_ping_cpp`, `example_ping_c`).
+- [ ] All targets build cleanly (`crux_cli`, `crux`, `example_ping_cpp`, `example_ping_c`).
 - [ ] C++, C11, and Python examples run without errors.
 - [ ] Any C ABI change in `../include/crux/crux_c.h` is reflected in `src/crux_c.cpp` and `bindings/python/crux.py`.
 - [ ] CI passes cleanly.
