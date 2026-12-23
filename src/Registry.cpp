@@ -1,4 +1,5 @@
 #include "crux/Registry.hpp"
+#include "Float_Conv.hpp"
 
 #include <cctype>
 #include <charconv>
@@ -146,10 +147,7 @@ bool parse_int_sv(std::string_view s, std::int64_t& out) {
 }
 
 bool parse_double_sv(std::string_view s, double& out) {
-    s = trim_sv(s);
-    if (s.empty()) return false;
-    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out, std::chars_format::general);
-    return ec == std::errc{} && ptr == s.data() + s.size() && std::isfinite(out);
+    return detail::parse_double_strict(trim_sv(s), out);
 }
 
 template <typename T, typename Parser>
@@ -422,14 +420,7 @@ bool append_context_arg(std::string& out, const CommandContext& ctx, const ArgRe
             return true;
         }
         case ArgType::Double: {
-            char buf[64];
-            const double v = ctx.get_double(ref.name);
-            auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::general);
-            if (ec == std::errc{}) {
-                out.append(buf, ptr);
-            } else {
-                out += std::to_string(v);
-            }
+            out += detail::format_double_compact(ctx.get_double(ref.name));
             return true;
         }
         case ArgType::Bool:

@@ -1,4 +1,5 @@
 #include "crux/Command_Tree.hpp"
+#include "Float_Conv.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -89,12 +90,7 @@ std::vector<Token> tokenize(std::string_view input) {
 }
 
 std::string format_double(double v) {
-    char buf[64];
-    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::general);
-    if (ec == std::errc{}) {
-        return std::string(buf, ptr);
-    }
-    return std::to_string(v);
+    return detail::format_double_compact(v);
 }
 
 struct ArgParseResult {
@@ -130,10 +126,7 @@ ArgParseResult parse_argument(const ArgSpec& spec,
 
         case ArgType::Double: {
             double val = 0.0;
-            const char* begin = text.data();
-            const char* end = text.data() + text.size();
-            auto [ptr, ec] = std::from_chars(begin, end, val, std::chars_format::general);
-            if (ec != std::errc{} || ptr != end || !std::isfinite(val)) {
+            if (!detail::parse_double_strict(text, val)) {
                 if (!need_error) return {};
                 return {false, {}, "Expected finite number for <" + spec.name + ">, got '" + std::string(text) + "'"};
             }
