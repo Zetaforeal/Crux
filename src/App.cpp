@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+#include <unistd.h>
 #include <utility>
 
 #include "crux/Registry.hpp"
+#include "crux/Tui.hpp"
 #include "Text_Sanitize.hpp"
 
 namespace crux {
@@ -179,18 +181,8 @@ void App::register_builtins() {
 int App::run() {
     running_ = true;
     logger_.info(name_, "Application started");
-    print(name_ + " ready. Type 'help' for available commands.");
 
-    std::string line;
-    while (running_) {
-        std::cout << name_ << "> " << std::flush;
-        if (!std::getline(std::cin, line)) {
-            break;
-        }
-        if (line.empty()) {
-            continue;
-        }
-
+    auto execute_line = [this](const std::string& line) -> bool {
         logger_.info(name_, "exec: " + line);
         try {
             auto res = tree_.execute_command(line);
@@ -203,6 +195,35 @@ int App::run() {
             print_error(std::string("Command failed: ") + ex.what());
             logger_.error(name_, std::string("Unhandled exception: ") + ex.what());
         }
+        return running_;
+    };
+
+    if (::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO)) {
+        TuiHooks hooks{
+            .app_name = name_,
+            .tree = &tree_,
+            .logger = &logger_,
+            .on_execute = execute_line,
+            .set_console_sink = [this](ConsoleSink sink) { set_console_sink(std::move(sink)); },
+        };
+        const int rc = run_tui(hooks);
+        logger_.info(name_, "Application exiting");
+        logger_.flush();
+        return rc;
+    }
+
+    print(name_ + " ready. Type 'help' for available commands.");
+
+    std::string line;
+    while (running_) {
+        std::cout << name_ << "> " << std::flush;
+        if (!std::getline(std::cin, line)) {
+            break;
+        }
+        if (line.empty()) {
+            continue;
+        }
+        execute_line(line);
     }
 
     logger_.info(name_, "Application exiting");

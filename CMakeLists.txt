@@ -14,7 +14,13 @@ FetchContent_Declare(
     GIT_TAG        v1.16.0
     GIT_SHALLOW    TRUE
 )
-FetchContent_MakeAvailable(spdlog)
+FetchContent_Declare(
+    ftxui
+    GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git
+    GIT_TAG        v6.1.9
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(spdlog ftxui)
 
 add_library(crux_core
     src/App.cpp
@@ -22,6 +28,7 @@ add_library(crux_core
     src/Logger.cpp
     src/Process_Runner.cpp
     src/Registry.cpp
+    src/Tui.cpp
 )
 
 target_include_directories(crux_core
@@ -34,6 +41,9 @@ target_link_libraries(crux_core
         Threads::Threads
     PRIVATE
         spdlog::spdlog
+        ftxui::screen
+        ftxui::dom
+        ftxui::component
 )
 
 if (MSVC)
