@@ -265,7 +265,7 @@ int run_tui(const TuiHooks& hooks) {
         if (input != cached_input || cursor != cached_cursor) {
             cached_input = input;
             cached_cursor = cursor;
-            cached_analysis = hooks.tree->analyze(input, cursor);
+            cached_analysis = hooks.tree->analyze(input, cursor, false);
         }
         return cached_analysis;
     };

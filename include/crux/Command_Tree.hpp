@@ -53,6 +53,7 @@ struct ArgSpec {
     Suggester custom_suggester;
     std::optional<ArgValue> default_value;
     std::string default_display;
+    bool is_named_option = false;
 
     bool is_optional() const noexcept { return default_value.has_value(); }
 };
@@ -117,6 +118,7 @@ struct CommandNode {
     bool hidden_in_help = false;
     StringMap<std::unique_ptr<CommandNode>> literals;
     std::vector<std::unique_ptr<CommandNode>> arguments;
+    std::vector<ArgSpec> options;
 
     bool is_argument() const noexcept { return arg_spec.has_value(); }
 };
@@ -141,6 +143,8 @@ public:
     CommandBuilder&& protect(bool enabled = true);
     CommandBuilder&& hide_in_help(bool hidden = true);
     CommandBuilder&& with_default(ArgValue value, std::string display);
+    CommandBuilder&& option(ArgSpec spec);
+    CommandBuilder&& options(std::vector<ArgSpec> specs);
 
     std::unique_ptr<CommandNode> build();
 
@@ -164,7 +168,8 @@ class Command_Tree {
 public:
     bool add(CommandBuilder builder);
     ParseResult analyze(std::string_view input,
-                        std::size_t cursor = std::string::npos) const;
+                        std::size_t cursor = std::string::npos,
+                        bool need_context = true) const;
     std::vector<Suggestion> suggest(std::string_view input,
                                     std::size_t cursor = std::string::npos) const;
     ParseResult execute_command(std::string_view input) const;

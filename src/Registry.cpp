@@ -31,9 +31,13 @@ std::string_view trim_sv(std::string_view s) {
 
 bool is_valid_ident(std::string_view s) {
     if (s.empty()) return false;
-    for (char c : s) {
-        const unsigned char uc = static_cast<unsigned char>(c);
-        if (!std::isalnum(uc) && c != '_' && c != '-') {
+    const unsigned char first = static_cast<unsigned char>(s[0]);
+    if (!std::isalnum(first) && s[0] != '_') {
+        return false;
+    }
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        const unsigned char uc = static_cast<unsigned char>(s[i]);
+        if (!std::isalnum(uc) && s[i] != '_' && s[i] != '-') {
             return false;
         }
     }
@@ -261,55 +265,61 @@ std::optional<ArgSpec> parse_arg_slot(std::string_view slot) {
         spec.type = ArgType::GreedyString;
     } else {
         const std::size_t colon = inner.find(':');
+        std::string_view raw_name;
+        std::string_view type_str;
         if (colon == std::string_view::npos) {
-            if (!is_valid_ident(inner)) return std::nullopt;
-            spec.name = std::string(inner);
-            spec.type = ArgType::String;
+            raw_name = inner;
+            type_str = "string";
         } else {
-            std::string_view name = trim_sv(inner.substr(0, colon));
-            std::string_view type_str = trim_sv(inner.substr(colon + 1));
-            if (!is_valid_ident(name) || type_str.empty()) {
-                return std::nullopt;
-            }
-
-            if (type_str == "int") {
-                spec.type = ArgType::Int;
-            } else if (std::int64_t lo = 0, hi = 0; parse_range(type_str, "int(", parse_int_sv, lo, hi)) {
-                spec.type = ArgType::Int;
-                spec.int_min = lo;
-                spec.int_max = hi;
-            } else if (type_str == "double") {
-                spec.type = ArgType::Double;
-            } else if (double lo = 0.0, hi = 0.0; parse_range(type_str, "double(", parse_double_sv, lo, hi)) {
-                spec.type = ArgType::Double;
-                spec.double_min = lo;
-                spec.double_max = hi;
-            } else if (type_str == "bool") {
-                spec.type = ArgType::Bool;
-            } else if (type_str == "string") {
-                spec.type = ArgType::String;
-            } else if (type_str.find('|') != std::string_view::npos) {
-                spec.type = ArgType::Enum;
-                StringMap<bool> seen;
-                std::size_t pos = 0;
-                while (pos <= type_str.size()) {
-                    const std::size_t bar = type_str.find('|', pos);
-                    std::string_view item = (bar == std::string_view::npos)
-                                                ? type_str.substr(pos)
-                                                : type_str.substr(pos, bar - pos);
-                    item = trim_sv(item);
-                    if (item.empty() || !seen.emplace(std::string(item), true).second) {
-                        return std::nullopt;
-                    }
-                    spec.enum_values.emplace_back(item);
-                    if (bar == std::string_view::npos) break;
-                    pos = bar + 1;
-                }
-            } else {
-                return std::nullopt;
-            }
-            spec.name = std::string(name);
+            raw_name = trim_sv(inner.substr(0, colon));
+            type_str = trim_sv(inner.substr(colon + 1));
         }
+
+        if (is_optional && raw_name.starts_with("--")) {
+            spec.is_named_option = true;
+            raw_name = raw_name.substr(2);
+        }
+        if (!is_valid_ident(raw_name) || type_str.empty()) {
+            return std::nullopt;
+        }
+
+        if (type_str == "int") {
+            spec.type = ArgType::Int;
+        } else if (std::int64_t lo = 0, hi = 0; parse_range(type_str, "int(", parse_int_sv, lo, hi)) {
+            spec.type = ArgType::Int;
+            spec.int_min = lo;
+            spec.int_max = hi;
+        } else if (type_str == "double") {
+            spec.type = ArgType::Double;
+        } else if (double lo = 0.0, hi = 0.0; parse_range(type_str, "double(", parse_double_sv, lo, hi)) {
+            spec.type = ArgType::Double;
+            spec.double_min = lo;
+            spec.double_max = hi;
+        } else if (type_str == "bool") {
+            spec.type = ArgType::Bool;
+        } else if (type_str == "string") {
+            spec.type = ArgType::String;
+        } else if (type_str.find('|') != std::string_view::npos) {
+            spec.type = ArgType::Enum;
+            StringMap<bool> seen;
+            std::size_t pos = 0;
+            while (pos <= type_str.size()) {
+                const std::size_t bar = type_str.find('|', pos);
+                std::string_view item = (bar == std::string_view::npos)
+                                            ? type_str.substr(pos)
+                                            : type_str.substr(pos, bar - pos);
+                item = trim_sv(item);
+                if (item.empty() || !seen.emplace(std::string(item), true).second) {
+                    return std::nullopt;
+                }
+                spec.enum_values.emplace_back(item);
+                if (bar == std::string_view::npos) break;
+                pos = bar + 1;
+            }
+        } else {
+            return std::nullopt;
+        }
+        spec.name = std::string(raw_name);
     }
 
     if (default_raw) {
@@ -476,6 +486,7 @@ std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view patter
     segments.reserve(raw_tokens->size());
     StringMap<bool> declared_names;
     bool seen_optional = false;
+    bool seen_named = false;
 
     for (std::size_t i = 0; i < raw_tokens->size(); ++i) {
         std::string_view tok = (*raw_tokens)[i];
@@ -488,7 +499,11 @@ std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view patter
             if (!parsed) {
                 return std::nullopt;
             }
-            if (parsed->is_optional()) {
+            if (parsed->is_named_option) {
+                seen_named = true;
+            } else if (seen_named) {
+                return std::nullopt;
+            } else if (parsed->is_optional()) {
                 seen_optional = true;
             } else if (seen_optional) {
                 return std::nullopt;
@@ -501,7 +516,7 @@ std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view patter
             }
             seg.arg = std::move(*parsed);
         } else {
-            if (seen_optional) {
+            if (seen_optional || seen_named) {
                 return std::nullopt;
             }
             seg.literal = std::string(tok);
@@ -523,25 +538,42 @@ bool register_pattern(Command_Tree& tree,
         return false;
     }
 
-    // Collect all optional defaults once in O(K) and share across optional stop nodes.
+    // Separate positional segments from trailing named options ([--name: type=default]).
+    std::vector<ArgSpec> named_options;
+    std::size_t positional_count = segments->size();
+    while (positional_count > 0 && (*segments)[positional_count - 1].is_argument() &&
+           (*segments)[positional_count - 1].arg->is_named_option) {
+        --positional_count;
+    }
+    if (positional_count == 0) {
+        return false;
+    }
+    named_options.reserve(segments->size() - positional_count);
+    for (std::size_t i = positional_count; i < segments->size(); ++i) {
+        named_options.push_back(std::move(*(*segments)[i].arg));
+    }
+
     struct DefaultEntry {
         std::size_t seg_idx;
         std::string name;
         ArgValue value;
     };
     std::vector<DefaultEntry> opt_entries;
-    for (std::size_t i = 0; i < segments->size(); ++i) {
+    for (std::size_t i = 0; i < positional_count; ++i) {
         const auto& seg = (*segments)[i];
         if (seg.is_argument() && seg.arg->is_optional()) {
             opt_entries.push_back(DefaultEntry{i, seg.arg->name, *seg.arg->default_value});
         }
     }
 
-    const std::size_t last = segments->size() - 1;
+    const std::size_t last = positional_count - 1;
     if (opt_entries.empty()) {
         CommandBuilder node = make_segment_builder((*segments)[last])
             .desc(std::move(description))
             .executes(std::move(handler));
+        if (!named_options.empty()) {
+            node.options(std::move(named_options));
+        }
         for (std::size_t i = last; i-- > 0;) {
             node = make_segment_builder((*segments)[i]).then(std::move(node));
         }
@@ -554,6 +586,9 @@ bool register_pattern(Command_Tree& tree,
     CommandBuilder node = make_segment_builder((*segments)[last])
         .desc(std::move(description))
         .executes([shared_handler](const CommandContext& ctx) { (*shared_handler)(ctx); });
+    if (!named_options.empty()) {
+        node.options(named_options);
+    }
 
     for (std::size_t i = last; i-- > 0;) {
         CommandBuilder parent = make_segment_builder((*segments)[i]);
@@ -569,6 +604,9 @@ bool register_pattern(Command_Tree& tree,
                       }
                       (*shared_handler)(filled);
                   });
+            if (!named_options.empty()) {
+                parent.options(named_options);
+            }
         }
         parent.then(std::move(node));
         node = std::move(parent);
@@ -588,6 +626,9 @@ void register_external(Command_Tree& tree,
     StringMap<ArgType> declared_types;
     for (const auto& seg : cmd.segments) {
         if (seg.is_argument()) {
+            if (seg.arg->is_named_option) {
+                return;
+            }
             if (!declared_types.emplace(seg.arg->name, seg.arg->type).second) {
                 return;
             }

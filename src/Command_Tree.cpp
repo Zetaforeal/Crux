@@ -173,29 +173,33 @@ ArgParseResult parse_argument(const ArgSpec& spec,
 }
 
 std::string format_arg_usage(const ArgSpec& spec) {
-    const char open = spec.is_optional() ? '[' : '<';
-    const char close = spec.is_optional() ? ']' : '>';
-    const std::string def = spec.is_optional() ? ("=" + spec.default_display) : "";
+    const bool optional = spec.is_optional();
+    std::string out;
+    out.reserve(spec.name.size() + spec.default_display.size() + 16);
+    out.push_back(optional ? '[' : '<');
+    if (spec.is_named_option) out.append("--");
+    out.append(spec.name);
 
     switch (spec.type) {
-        case ArgType::Int:          return std::string(1, open) + spec.name + ": int" + def + close;
-        case ArgType::Double:       return std::string(1, open) + spec.name + ": double" + def + close;
-        case ArgType::Bool:         return std::string(1, open) + spec.name + ": bool" + def + close;
-        case ArgType::String:       return std::string(1, open) + spec.name + ": string" + def + close;
-        case ArgType::GreedyString: return std::string(1, open) + spec.name + "..." + def + close;
-        case ArgType::Enum: {
-            std::string s(1, open);
-            s += spec.name + ": ";
+        case ArgType::Int:          out.append(": int"); break;
+        case ArgType::Double:       out.append(": double"); break;
+        case ArgType::Bool:         out.append(": bool"); break;
+        case ArgType::String:       out.append(": string"); break;
+        case ArgType::GreedyString: out.append("..."); break;
+        case ArgType::Enum:
+            out.append(": ");
             for (std::size_t i = 0; i < spec.enum_values.size(); ++i) {
-                if (i > 0) s += '|';
-                s += spec.enum_values[i];
+                if (i > 0) out.push_back('|');
+                out.append(spec.enum_values[i]);
             }
-            s += def;
-            s += close;
-            return s;
-        }
+            break;
     }
-    return std::string(1, open) + spec.name + def + close;
+    if (optional) {
+        out.push_back('=');
+        out.append(spec.default_display);
+    }
+    out.push_back(optional ? ']' : '>');
+    return out;
 }
 
 HighlightKind arg_color_for_depth(std::size_t depth) noexcept {
@@ -276,14 +280,13 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
     return score;
 }
 
-void collect_suggestions(const CommandNode& node,
-                         std::string_view query,
-                         std::size_t replace_start,
-                         std::size_t replace_end,
-                         std::vector<Suggestion>& out) {
-    out.reserve(out.size() + node.literals.size() + node.arguments.size() * 2);
-
-    auto try_add = [&](std::string_view text, const std::string& desc) {
+void collect_arg_value_suggestions(const ArgSpec& spec,
+                                   const std::string& desc,
+                                   std::string_view query,
+                                   std::size_t replace_start,
+                                   std::size_t replace_end,
+                                   std::vector<Suggestion>& out) {
+    auto try_add = [&](std::string_view text) {
         if (auto sc = fuzzy_score(text, query)) {
             out.push_back(Suggestion{
                 std::string(text),
@@ -296,35 +299,60 @@ void collect_suggestions(const CommandNode& node,
         }
     };
 
-    for (const auto& [word, child] : node.literals) {
-        try_add(word, child->description);
+    if (spec.custom_suggester) {
+        for (const auto& cand : spec.custom_suggester(query)) {
+            try_add(cand);
+        }
+    } else if (spec.type == ArgType::Enum) {
+        for (const auto& val : spec.enum_values) {
+            try_add(val);
+        }
+    } else if (spec.type == ArgType::Bool) {
+        try_add("true");
+        try_add("false");
+    } else if (query.empty()) {
+        std::string text = (spec.is_named_option && !desc.empty()) ? desc : format_arg_usage(spec);
+        out.push_back(Suggestion{
+            std::move(text),
+            desc,
+            replace_start,
+            replace_end,
+            -1000,
+            false,
+        });
     }
+}
 
-    for (const auto& child : node.arguments) {
-        const auto& spec = *child->arg_spec;
-        if (spec.custom_suggester) {
-            for (const auto& cand : spec.custom_suggester(query)) {
-                try_add(cand, child->description);
-            }
-        } else if (spec.type == ArgType::Enum) {
-            for (const auto& val : spec.enum_values) {
-                try_add(val, child->description);
-            }
-        } else if (spec.type == ArgType::Bool) {
-            try_add("true", child->description);
-            try_add("false", child->description);
-        } else if (query.empty()) {
-            out.push_back(Suggestion{
-                format_arg_usage(spec),
-                child->description,
-                replace_start,
-                replace_end,
-                -1000,
-                false,
-            });
+class SeenBits {
+public:
+    explicit SeenBits(std::size_t count) : count_(count) {
+        if (count > 64) {
+            overflow_.assign(count, false);
         }
     }
 
+    bool test(std::size_t idx) const noexcept {
+        if (idx >= count_) return false;
+        if (overflow_.empty()) return (mask_ & (std::uint64_t{1} << idx)) != 0;
+        return overflow_[idx];
+    }
+
+    void set(std::size_t idx) noexcept {
+        if (idx >= count_) return;
+        if (overflow_.empty()) {
+            mask_ |= (std::uint64_t{1} << idx);
+        } else {
+            overflow_[idx] = true;
+        }
+    }
+
+private:
+    std::size_t count_ = 0;
+    std::uint64_t mask_ = 0;
+    std::vector<bool> overflow_;
+};
+
+void sort_suggestions(std::vector<Suggestion>& out) {
     std::sort(out.begin(), out.end(),
               [](const Suggestion& a, const Suggestion& b) {
                   if (a.insertable != b.insertable) return a.insertable > b.insertable;
@@ -332,6 +360,72 @@ void collect_suggestions(const CommandNode& node,
                   if (a.text.size() != b.text.size()) return a.text.size() < b.text.size();
                   return a.text < b.text;
               });
+}
+
+void append_option_suggestions(const CommandNode& node,
+                               const SeenBits* seen,
+                               std::string_view query,
+                               std::size_t replace_start,
+                               std::size_t replace_end,
+                               std::vector<Suggestion>& out) {
+    out.reserve(out.size() + node.options.size());
+    std::string flag;
+    for (std::size_t k = 0; k < node.options.size(); ++k) {
+        if (seen && seen->test(k)) continue;
+        const ArgSpec& opt = node.options[k];
+        flag.clear();
+        flag.append("--");
+        flag.append(opt.name);
+        if (auto sc = fuzzy_score(flag, query)) {
+            out.push_back(Suggestion{
+                flag,
+                format_arg_usage(opt),
+                replace_start,
+                replace_end,
+                *sc,
+                true,
+            });
+        }
+    }
+}
+
+void collect_option_suggestions(const CommandNode& node,
+                                const SeenBits& seen,
+                                std::string_view query,
+                                std::size_t replace_start,
+                                std::size_t replace_end,
+                                std::vector<Suggestion>& out) {
+    append_option_suggestions(node, &seen, query, replace_start, replace_end, out);
+    sort_suggestions(out);
+}
+
+void collect_suggestions(const CommandNode& node,
+                         std::string_view query,
+                         std::size_t replace_start,
+                         std::size_t replace_end,
+                         std::vector<Suggestion>& out) {
+    out.reserve(out.size() + node.literals.size() + node.arguments.size() * 2 + node.options.size());
+
+    for (const auto& [word, child] : node.literals) {
+        if (auto sc = fuzzy_score(word, query)) {
+            out.push_back(Suggestion{
+                word,
+                child->description,
+                replace_start,
+                replace_end,
+                *sc,
+                true,
+            });
+        }
+    }
+
+    for (const auto& child : node.arguments) {
+        collect_arg_value_suggestions(*child->arg_spec, child->description, query,
+                                      replace_start, replace_end, out);
+    }
+
+    append_option_suggestions(node, nullptr, query, replace_start, replace_end, out);
+    sort_suggestions(out);
 }
 
 constexpr std::size_t kMaxTreeDepth = 32;
@@ -349,6 +443,9 @@ bool merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child, s
         if (incoming->action) {
             existing.action = std::move(incoming->action);
             existing.hidden_in_help = incoming->hidden_in_help;
+            existing.options = std::move(incoming->options);
+        } else if (!incoming->options.empty()) {
+            existing.options = std::move(incoming->options);
         }
         if (incoming->arg_spec) {
             existing.arg_spec = std::move(incoming->arg_spec);
@@ -573,6 +670,29 @@ CommandBuilder&& CommandBuilder::with_default(ArgValue value, std::string displa
     return std::move(*this);
 }
 
+CommandBuilder&& CommandBuilder::option(ArgSpec spec) {
+    if (spec.name.empty()) {
+        return std::move(*this);
+    }
+    spec.is_named_option = true;
+    for (auto& existing : node_->options) {
+        if (existing.name == spec.name) {
+            existing = std::move(spec);
+            return std::move(*this);
+        }
+    }
+    node_->options.push_back(std::move(spec));
+    return std::move(*this);
+}
+
+CommandBuilder&& CommandBuilder::options(std::vector<ArgSpec> specs) {
+    node_->options.reserve(node_->options.size() + specs.size());
+    for (auto& spec : specs) {
+        option(std::move(spec));
+    }
+    return std::move(*this);
+}
+
 std::unique_ptr<CommandNode> CommandBuilder::build() {
     return std::move(node_);
 }
@@ -690,15 +810,25 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
             }
         }
 
+        auto mark_error_tail = [&](std::size_t from) {
+            if (!need_spans) return;
+            for (std::size_t r = from; r < tokens.size(); ++r) {
+                result.spans.push_back({tokens[r].start, tokens[r].end, HighlightKind::Error});
+            }
+        };
+        auto fail_unclosed_quote = [&](const Token& t) -> ParseResult {
+            if (need_spans) {
+                result.spans.push_back({t.start, t.end, HighlightKind::Error});
+            }
+            result.error_message = "Unclosed quote";
+            result.error_pos = t.start;
+            return std::move(result);
+        };
+
         const Token& tok = tokens[idx];
 
         if (tok.unclosed_quote) {
-            if (need_spans) {
-                result.spans.push_back({tok.start, tok.end, HighlightKind::Error});
-            }
-            result.error_message = "Unclosed quote";
-            result.error_pos = tok.start;
-            return result;
+            return fail_unclosed_quote(tok);
         }
 
         const std::string_view tok_val = tok.value();
@@ -708,6 +838,110 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
             }
             cur = it->second.get();
             continue;
+        }
+
+        // Named options (--flag value) in any order; checked before positional args so
+        // optional positional strings do not swallow unquoted --flags.
+        if (!tok.quoted && !cur->options.empty() && tok_val.starts_with("--")) {
+            SeenBits seen_opts(cur->options.size());
+            for (std::size_t oidx = idx; oidx < tokens.size();) {
+                if (need_suggestions && !suggestions_collected && oidx == target.token_index) {
+                    collect_option_suggestions(*cur, seen_opts, target.query,
+                                               target.replace_start, target.replace_end,
+                                               result.suggestions);
+                    suggestions_collected = true;
+                    if (!need_spans && !need_context) {
+                        return result;
+                    }
+                }
+
+                const Token& flag_tok = tokens[oidx];
+                if (flag_tok.unclosed_quote) {
+                    return fail_unclosed_quote(flag_tok);
+                }
+
+                const std::string_view flag_val = flag_tok.value();
+                std::size_t match_k = cur->options.size();
+                if (!flag_tok.quoted && flag_val.starts_with("--")) {
+                    const std::string_view opt_name = flag_val.substr(2);
+                    for (std::size_t k = 0; k < cur->options.size(); ++k) {
+                        if (cur->options[k].name == opt_name) {
+                            match_k = k;
+                            break;
+                        }
+                    }
+                }
+
+                if (match_k == cur->options.size()) {
+                    mark_error_tail(oidx);
+                    result.error_pos = flag_tok.start;
+                    result.error_message = "Unknown option '" + std::string(flag_val) + "'";
+                    return result;
+                }
+
+                if (seen_opts.test(match_k)) {
+                    mark_error_tail(oidx);
+                    result.error_pos = flag_tok.start;
+                    result.error_message = "Duplicate option '" + std::string(flag_val) + "'";
+                    return result;
+                }
+
+                seen_opts.set(match_k);
+                if (need_spans) {
+                    result.spans.push_back({flag_tok.start, flag_tok.end, HighlightKind::Literal});
+                }
+
+                const ArgSpec& spec = cur->options[match_k];
+                const std::size_t vidx = oidx + 1;
+
+                if (need_suggestions && !suggestions_collected && vidx == target.token_index) {
+                    collect_arg_value_suggestions(spec, format_arg_usage(spec), target.query,
+                                                  target.replace_start, target.replace_end,
+                                                  result.suggestions);
+                    sort_suggestions(result.suggestions);
+                    suggestions_collected = true;
+                    if (!need_spans && !need_context) {
+                        return result;
+                    }
+                }
+
+                if (vidx >= tokens.size()) {
+                    result.error_pos = input.size();
+                    result.error_message = "Missing value for '--" + spec.name + "'";
+                    return result;
+                }
+
+                const Token& val_tok = tokens[vidx];
+                if (val_tok.unclosed_quote) {
+                    return fail_unclosed_quote(val_tok);
+                }
+
+                const bool want_err = (need_spans || need_context);
+                ArgParseResult parsed = parse_argument(spec, val_tok.value(), need_context, want_err);
+                if (!parsed.ok) {
+                    mark_error_tail(vidx);
+                    result.error_pos = val_tok.start;
+                    result.error_message = std::move(parsed.error);
+                    return result;
+                }
+
+                if (need_context) {
+                    result.context.set(spec.name, std::move(parsed.value));
+                }
+                if (need_spans) {
+                    result.spans.push_back({val_tok.start, val_tok.end, arg_color_for_depth(arg_depth)});
+                }
+                ++arg_depth;
+                oidx = vidx + 1;
+            }
+
+            if (need_suggestions && !suggestions_collected && target.token_index == tokens.size()) {
+                collect_option_suggestions(*cur, seen_opts, target.query,
+                                           target.replace_start, target.replace_end,
+                                           result.suggestions);
+                suggestions_collected = true;
+            }
+            break;
         }
 
         const CommandNode* matched_arg = nullptr;
@@ -751,12 +985,7 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
             continue;
         }
 
-        if (need_spans) {
-            result.spans.push_back({tok.start, tok.end, HighlightKind::Error});
-            for (std::size_t rest_i = idx + 1; rest_i < tokens.size(); ++rest_i) {
-                result.spans.push_back({tokens[rest_i].start, tokens[rest_i].end, HighlightKind::Error});
-            }
-        }
+        mark_error_tail(idx);
 
         result.error_pos = tok.start;
         if (!first_error.empty()) {
@@ -774,6 +1003,17 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
     }
 
     if (cur->action) {
+        if (need_context && !cur->options.empty()) {
+            for (const auto& opt : cur->options) {
+                if (opt.is_optional()) {
+                    result.context.try_set(opt.name, *opt.default_value);
+                } else if (!result.context.has(opt.name)) {
+                    result.error_pos = input.size();
+                    result.error_message = "Missing required option '--" + opt.name + "'";
+                    return result;
+                }
+            }
+        }
         result.ok = true;
         result.matched_node = cur;
     } else {
@@ -784,8 +1024,10 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
     return result;
 }
 
-ParseResult Command_Tree::analyze(std::string_view input, std::size_t cursor) const {
-    return run_pipeline(input, cursor, true, true, true);
+ParseResult Command_Tree::analyze(std::string_view input,
+                                  std::size_t cursor,
+                                  bool need_context) const {
+    return run_pipeline(input, cursor, true, true, need_context);
 }
 
 std::vector<Suggestion> Command_Tree::suggest(std::string_view input, std::size_t cursor) const {
@@ -815,7 +1057,12 @@ void Command_Tree::collect_commands(const CommandNode& node,
                                     std::string& prefix_buf,
                                     std::vector<CommandInfo>& out) {
     if (node.action && !node.hidden_in_help) {
-        out.push_back(CommandInfo{prefix_buf, node.description});
+        std::string usage = prefix_buf;
+        for (const auto& opt : node.options) {
+            if (!usage.empty()) usage.push_back(' ');
+            usage += format_arg_usage(opt);
+        }
+        out.push_back(CommandInfo{std::move(usage), node.description});
     }
 
     const std::size_t base_len = prefix_buf.size();

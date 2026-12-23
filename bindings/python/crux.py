@@ -1,0 +1,329 @@
+"""Zero-dependency Python binding for Crux via ctypes (libcrux)."""
+
+from __future__ import annotations
+
+import ctypes
+import functools
+import os
+import sys
+import threading
+import weakref
+from enum import IntEnum
+from pathlib import Path
+from typing import Callable, Optional
+
+
+class LogLevel(IntEnum):
+    DEBUG = 0
+    INFO = 1
+    WARN = 2
+    ERROR = 3
+
+
+_CMD_CB_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+
+
+def _encode_cstr(value: str) -> bytes:
+    if "\x00" in value:
+        raise ValueError("Embedded NUL byte is not allowed in C strings")
+    return value.encode("utf-8")
+
+
+def _lib_filenames() -> tuple[str, ...]:
+    if sys.platform == "win32":
+        return ("crux.dll", "libcrux.dll")
+    if sys.platform == "darwin":
+        return ("libcrux.dylib",)
+    return ("libcrux.so",)
+
+
+def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
+    c_void_p = ctypes.c_void_p
+    c_char_p = ctypes.c_char_p
+    c_bool = ctypes.c_bool
+    c_int = ctypes.c_int
+    c_int64 = ctypes.c_int64
+    c_double = ctypes.c_double
+
+    specs = (
+        ("crux_app_create", [c_char_p], c_void_p),
+        ("crux_app_destroy", [c_void_p], None),
+        ("crux_app_run", [c_void_p], c_int),
+        ("crux_app_set_log_file", [c_void_p, c_char_p], c_bool),
+        ("crux_app_set_log_level", [c_void_p, c_int], None),
+        ("crux_app_set_history_file", [c_void_p, c_char_p], c_bool),
+        ("crux_app_set_banner", [c_void_p, c_char_p], c_bool),
+        ("crux_app_command", [c_void_p, c_char_p, c_char_p, _CMD_CB_TYPE, c_void_p], c_bool),
+        ("crux_ctx_has", [c_void_p, c_char_p], c_bool),
+        ("crux_ctx_get_int", [c_void_p, c_char_p, ctypes.POINTER(c_int64)], c_bool),
+        ("crux_ctx_get_double", [c_void_p, c_char_p, ctypes.POINTER(c_double)], c_bool),
+        ("crux_ctx_get_bool", [c_void_p, c_char_p, ctypes.POINTER(c_bool)], c_bool),
+        ("crux_ctx_get_string", [c_void_p, c_char_p], c_char_p),
+        ("crux_app_print", [c_void_p, c_char_p], None),
+        ("crux_app_print_error", [c_void_p, c_char_p], None),
+        ("crux_app_clear", [c_void_p], None),
+        ("crux_app_log", [c_void_p, c_int, c_char_p, c_char_p], None),
+    )
+    for name, argtypes, restype in specs:
+        fn = getattr(lib, name)
+        fn.argtypes = argtypes
+        fn.restype = restype
+    return lib
+
+
+@functools.lru_cache(maxsize=4)
+def _load_library_cached(explicit_path: Optional[str]) -> ctypes.CDLL:
+    if explicit_path:
+        path = Path(explicit_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Crux shared library not found: {path}")
+        return _bind_symbols(ctypes.CDLL(str(path)))
+
+    names = _lib_filenames()
+    parents = Path(__file__).resolve().parents
+    if len(parents) >= 3:
+        repo_root = parents[2]
+        for d in (
+            repo_root / "build",
+            repo_root / "cmake-build-debug",
+            repo_root / "cmake-build-release",
+        ):
+            for name in names:
+                candidate = d / name
+                if candidate.is_file():
+                    return _bind_symbols(ctypes.CDLL(str(candidate)))
+
+    for name in names:
+        try:
+            return _bind_symbols(ctypes.CDLL(name))
+        except OSError:
+            pass
+
+    raise FileNotFoundError(
+        "Could not locate libcrux shared library. Build target 'crux' first "
+        "or set CRUX_LIB=/path/to/libcrux.so."
+    )
+
+
+def _load_library(lib_path: Optional[str] = None) -> ctypes.CDLL:
+    explicit = lib_path or os.environ.get("CRUX_LIB") or None
+    return _load_library_cached(explicit)
+
+
+class Context:
+    """Read-only view of parsed command arguments (valid during callback only)."""
+
+    __slots__ = ("_lib", "_handle")
+
+    def __init__(self, lib: ctypes.CDLL, handle: int) -> None:
+        self._lib = lib
+        self._handle: Optional[int] = handle
+
+    def _invalidate(self) -> None:
+        self._handle = None
+
+    def _require_valid(self) -> int:
+        if not self._handle:
+            raise RuntimeError("Context is no longer valid outside its command callback")
+        return self._handle
+
+    def has(self, name: str) -> bool:
+        return bool(self._lib.crux_ctx_has(self._require_valid(), _encode_cstr(name)))
+
+    def get_int(self, name: str) -> int:
+        out = ctypes.c_int64()
+        if not self._lib.crux_ctx_get_int(self._require_valid(), _encode_cstr(name), ctypes.byref(out)):
+            raise KeyError(f"Missing or non-int argument: {name}")
+        return int(out.value)
+
+    def get_float(self, name: str) -> float:
+        out = ctypes.c_double()
+        if not self._lib.crux_ctx_get_double(self._require_valid(), _encode_cstr(name), ctypes.byref(out)):
+            raise KeyError(f"Missing or non-double argument: {name}")
+        return float(out.value)
+
+    def get_bool(self, name: str) -> bool:
+        out = ctypes.c_bool()
+        if not self._lib.crux_ctx_get_bool(self._require_valid(), _encode_cstr(name), ctypes.byref(out)):
+            raise KeyError(f"Missing or non-bool argument: {name}")
+        return bool(out.value)
+
+    def get_str(self, name: str) -> str:
+        raw = self._lib.crux_ctx_get_string(self._require_valid(), _encode_cstr(name))
+        if raw is None:
+            raise KeyError(f"Missing or non-string argument: {name}")
+        return raw.decode("utf-8", errors="replace")
+
+
+class App:
+    """Crux TUI application host backed by libcrux."""
+
+    __slots__ = (
+        "__weakref__",
+        "_lib",
+        "_handle",
+        "_lock",
+        "_running",
+        "_close_pending",
+        "_handlers",
+        "_dispatcher",
+    )
+
+    def __init__(self, name: str = "Crux", *, lib_path: Optional[str] = None) -> None:
+        self._lib = _load_library(lib_path)
+        self._lock = threading.RLock()
+        self._running = False
+        self._close_pending = False
+        self._handlers: list[Callable[[Context], None]] = []
+        self._handle: Optional[int] = self._lib.crux_app_create(_encode_cstr(name))
+        if not self._handle:
+            raise RuntimeError("Failed to create Crux app")
+
+        app_ref = weakref.ref(self)
+
+        def dispatch(ctx_ptr: int, user_data: int) -> None:
+            app = app_ref()
+            if app is None:
+                return
+            idx = int(user_data or 0)
+            if idx < 0 or idx >= len(app._handlers):
+                return
+            ctx = Context(app._lib, ctx_ptr)
+            try:
+                app._handlers[idx](ctx)
+            except BaseException as exc:  # noqa: BLE001
+                try:
+                    msg = str(exc).replace("\x00", "")
+                    app.print_error(f"Command failed: {msg}")
+                    app.log_error("python", f"Unhandled exception: {msg}")
+                except BaseException:  # noqa: BLE001
+                    pass
+            finally:
+                ctx._invalidate()
+
+        self._dispatcher = _CMD_CB_TYPE(dispatch)
+
+    def __enter__(self) -> App:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except BaseException:  # noqa: BLE001
+            pass
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._handle:
+                return
+            if self._running:
+                self._close_pending = True
+                return
+            handle = self._handle
+            self._handle = None
+            self._close_pending = False
+            self._lib.crux_app_destroy(handle)
+            self._handlers.clear()
+
+    def _require_open(self) -> int:
+        if not self._handle:
+            raise RuntimeError("Crux App has already been closed")
+        return self._handle
+
+    def set_log_file(self, path: str) -> bool:
+        with self._lock:
+            return bool(self._lib.crux_app_set_log_file(self._require_open(), _encode_cstr(path)))
+
+    def set_log_level(self, level: LogLevel) -> None:
+        with self._lock:
+            self._lib.crux_app_set_log_level(self._require_open(), int(level))
+
+    def set_history_file(self, path: str) -> bool:
+        with self._lock:
+            return bool(self._lib.crux_app_set_history_file(self._require_open(), _encode_cstr(path)))
+
+    def set_banner(self, text: str) -> bool:
+        with self._lock:
+            return bool(self._lib.crux_app_set_banner(self._require_open(), _encode_cstr(text)))
+
+    def command(
+        self,
+        pattern: str,
+        description: str = "",
+        handler: Optional[Callable[[Context], None]] = None,
+    ):
+        """Register a command directly or as a decorator: @app.command('ping', 'desc')."""
+
+        def register(fn: Callable[[Context], None]) -> Callable[[Context], None]:
+            pat_b = _encode_cstr(pattern)
+            desc_b = _encode_cstr(description)
+            with self._lock:
+                handle = self._require_open()
+                idx = len(self._handlers)
+                self._handlers.append(fn)
+                ok = self._lib.crux_app_command(
+                    handle,
+                    pat_b,
+                    desc_b,
+                    self._dispatcher,
+                    ctypes.c_void_p(idx),
+                )
+                if not ok:
+                    self._handlers.pop()
+                    raise ValueError(f"Failed to register command pattern: {pattern!r}")
+            return fn
+
+        if handler is not None:
+            register(handler)
+            return self
+        return register
+
+    def print(self, line: str) -> None:
+        data = _encode_cstr(line)
+        with self._lock:
+            self._lib.crux_app_print(self._require_open(), data)
+
+    def print_error(self, line: str) -> None:
+        data = _encode_cstr(line)
+        with self._lock:
+            self._lib.crux_app_print_error(self._require_open(), data)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._lib.crux_app_clear(self._require_open())
+
+    def log(self, level: LogLevel, source: str, message: str) -> None:
+        src_b = _encode_cstr(source)
+        msg_b = _encode_cstr(message)
+        with self._lock:
+            self._lib.crux_app_log(self._require_open(), int(level), src_b, msg_b)
+
+    def log_debug(self, source: str, message: str) -> None:
+        self.log(LogLevel.DEBUG, source, message)
+
+    def log_info(self, source: str, message: str) -> None:
+        self.log(LogLevel.INFO, source, message)
+
+    def log_warn(self, source: str, message: str) -> None:
+        self.log(LogLevel.WARN, source, message)
+
+    def log_error(self, source: str, message: str) -> None:
+        self.log(LogLevel.ERROR, source, message)
+
+    def run(self) -> int:
+        with self._lock:
+            handle = self._require_open()
+            if self._running:
+                raise RuntimeError("Crux App.run() is already active")
+            self._running = True
+        try:
+            return int(self._lib.crux_app_run(handle))
+        finally:
+            with self._lock:
+                self._running = False
+                should_close = self._close_pending
+            if should_close:
+                self.close()
