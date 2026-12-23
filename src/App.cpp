@@ -40,6 +40,9 @@ App::App(std::string name)
           } else {
               std::cout << safe << "\n";
           }
+      }),
+      console_clear_sink_([]() {
+          std::cout << "\x1b[2J\x1b[H" << std::flush;
       }) {
     register_builtins();
     plugins_.push_back(make_banner_plugin());
@@ -75,6 +78,13 @@ App& App::set_console_sink(ConsoleSink sink) {
     return *this;
 }
 
+App& App::set_console_clear_sink(ConsoleClearSink sink) {
+    if (sink) {
+        console_clear_sink_ = std::move(sink);
+    }
+    return *this;
+}
+
 void App::print(const std::string& line) const {
     if (console_sink_) {
         console_sink_(line, false);
@@ -84,6 +94,12 @@ void App::print(const std::string& line) const {
 void App::print_error(const std::string& line) const {
     if (console_sink_) {
         console_sink_(line, true);
+    }
+}
+
+void App::clear_console() const {
+    if (console_clear_sink_) {
+        console_clear_sink_();
     }
 }
 
@@ -144,6 +160,13 @@ App& App::clear_plugins() {
 }
 
 void App::register_builtins() {
+    tree_.add(literal("clear")
+        .protect()
+        .desc("Clear console output")
+        .executes([this](const CommandContext&) {
+            clear_console();
+        }));
+
     tree_.add(literal("help")
         .protect()
         .desc("List available commands")
@@ -253,11 +276,16 @@ int App::run() {
     int rc = 0;
     if (::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO)) {
         ConsoleSink saved_sink = console_sink_;
+        ConsoleClearSink saved_clear = console_clear_sink_;
         struct SinkGuard {
             App* app;
             ConsoleSink prev;
-            ~SinkGuard() { app->set_console_sink(std::move(prev)); }
-        } guard{this, std::move(saved_sink)};
+            ConsoleClearSink prev_clear;
+            ~SinkGuard() {
+                app->set_console_sink(std::move(prev));
+                app->set_console_clear_sink(std::move(prev_clear));
+            }
+        } guard{this, std::move(saved_sink), std::move(saved_clear)};
 
         TuiHooks hooks{
             .app_name = name_,
@@ -267,6 +295,7 @@ int App::run() {
             .plugins = &plugins_,
             .on_execute = execute_line,
             .set_console_sink = [this](ConsoleSink sink) { set_console_sink(std::move(sink)); },
+            .set_console_clear_sink = [this](ConsoleClearSink sink) { set_console_clear_sink(std::move(sink)); },
         };
         rc = run_tui(hooks);
     } else {

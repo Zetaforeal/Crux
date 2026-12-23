@@ -294,6 +294,17 @@ int run_tui(const TuiHooks& hooks) {
         });
     }
 
+    if (hooks.set_console_clear_sink) {
+        hooks.set_console_clear_sink([&] {
+            {
+                std::lock_guard lock(state_mu);
+                console_lines.clear();
+                scroll_offset = 0;
+            }
+            request_redraw();
+        });
+    }
+
     hooks.logger->set_listener([&](const LogEntry&) {
         request_redraw();
     });
@@ -423,8 +434,8 @@ int run_tui(const TuiHooks& hooks) {
         if (!rendered_hero) {
             body.push_back(vbox({
                 filler(),
-                vbox(std::move(out_elems)),
-            }) | focusPositionRelative(0.f, 1.f) | yframe | flex);
+                vbox(std::move(out_elems)) | focusPositionRelative(0.f, 1.f) | yframe,
+            }) | flex);
         }
 
         for (auto& drawer : collect_slot(UiSlot::Drawer)) {
@@ -441,6 +452,7 @@ int run_tui(const TuiHooks& hooks) {
             body.push_back(hbox({
                 text("  ✗ ") | color(Color::RedLight) | bold,
                 text(analysis.error_message) | color(Color::RedLight),
+                text(" (col " + std::to_string(analysis.error_pos + 1) + ")") | color(Color::GrayDark),
             }));
         }
 

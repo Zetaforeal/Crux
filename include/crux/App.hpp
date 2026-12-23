@@ -14,6 +14,7 @@
 namespace crux {
 
 using ConsoleSink = std::function<void(const std::string& line, bool is_error)>;
+using ConsoleClearSink = std::function<void()>;
 
 struct ExternalCommand;
 
@@ -29,6 +30,7 @@ public:
     App& set_log_file(const std::string& path);
     App& set_history_file(const std::string& path);
     App& set_console_sink(ConsoleSink sink);
+    App& set_console_clear_sink(ConsoleClearSink sink);
 
     App& bind(std::vector<std::string> path,
               std::vector<std::string> exec_argv,
@@ -44,6 +46,7 @@ public:
 
     void print(const std::string& line) const;
     void print_error(const std::string& line) const;
+    void clear_console() const;
 
     Logger& logger() { return logger_; }
     Command_Tree& commands() { return tree_; }
@@ -61,6 +64,7 @@ private:
     Command_History history_;
     std::string history_file_;
     ConsoleSink console_sink_;
+    ConsoleClearSink console_clear_sink_;
     std::vector<std::unique_ptr<UiPlugin>> plugins_;
     std::atomic<bool> running_{false};
 };
