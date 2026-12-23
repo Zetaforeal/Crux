@@ -424,7 +424,7 @@ int run_tui(const TuiHooks& hooks) {
             body.push_back(vbox({
                 filler(),
                 vbox(std::move(out_elems)),
-            }) | yframe | flex);
+            }) | focusPositionRelative(0.f, 1.f) | yframe | flex);
         }
 
         for (auto& drawer : collect_slot(UiSlot::Drawer)) {
