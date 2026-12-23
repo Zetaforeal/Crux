@@ -71,6 +71,8 @@ struct Suggestion {
     std::string description;
     std::size_t replace_start = 0;
     std::size_t replace_end = 0;
+    int score = 0;
+    bool insertable = true;
 };
 
 struct CommandInfo {
@@ -128,7 +130,8 @@ CommandBuilder arg_greedy(std::string name);
 class Command_Tree {
 public:
     void add(CommandBuilder builder);
-    ParseResult analyze(const std::string& input) const;
+    ParseResult analyze(const std::string& input,
+                        std::size_t cursor = std::string::npos) const;
     ParseResult execute_command(const std::string& input) const;
     std::vector<CommandInfo> list_commands() const;
 
@@ -139,6 +142,27 @@ private:
     static void collect_commands(const CommandNode& node,
                                  const std::string& prefix,
                                  std::vector<CommandInfo>& out);
+};
+
+class CompletionSession {
+public:
+    bool tab_next(const Command_Tree& tree, std::string& input, std::size_t& cursor);
+    bool tab_prev(const Command_Tree& tree, std::string& input, std::size_t& cursor);
+    void reset();
+
+    bool is_active() const { return active_; }
+    std::size_t active_index() const { return index_; }
+    const std::vector<Suggestion>& candidates() const { return candidates_; }
+
+private:
+    bool step(const Command_Tree& tree, std::string& input, std::size_t& cursor, int delta);
+    void apply_current(std::string& input, std::size_t& cursor);
+
+    bool active_ = false;
+    std::vector<Suggestion> candidates_;
+    std::size_t index_ = 0;
+    std::size_t anchor_start_ = 0;
+    std::size_t current_end_ = 0;
 };
 
 } // namespace crux

@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 namespace crux {
@@ -24,7 +25,7 @@ struct LexResult {
     bool ends_with_space = false;
 };
 
-LexResult tokenize(const std::string& input) {
+LexResult tokenize(std::string_view input) {
     LexResult res;
     const std::size_t n = input.size();
     std::size_t i = 0;
@@ -176,55 +177,200 @@ HighlightKind arg_color_for_depth(std::size_t depth) {
     }
 }
 
-bool starts_with(const std::string& text, const std::string& prefix) {
-    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+char to_lower_ascii(char c) {
+    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+bool is_word_boundary(std::string_view text, std::size_t idx) {
+    if (idx == 0) return true;
+    const char prev = text[idx - 1];
+    const char curr = text[idx];
+    if (prev == '_' || prev == '-' || prev == '/' || prev == '.') return true;
+    return std::islower(static_cast<unsigned char>(prev)) &&
+           std::isupper(static_cast<unsigned char>(curr));
+}
+
+// Prefix-prioritized case-insensitive fuzzy subsequence scorer.
+std::optional<int> fuzzy_score(std::string_view candidate, std::string_view query) {
+    if (query.empty()) {
+        return 0;
+    }
+    if (query.size() > candidate.size()) {
+        return std::nullopt;
+    }
+
+    // Fast path: exact case-insensitive prefix always ranks above non-prefix matches.
+    bool is_prefix = true;
+    bool exact_case = true;
+    for (std::size_t i = 0; i < query.size(); ++i) {
+        if (to_lower_ascii(candidate[i]) != to_lower_ascii(query[i])) {
+            is_prefix = false;
+            break;
+        }
+        if (candidate[i] != query[i]) {
+            exact_case = false;
+        }
+    }
+    if (is_prefix) {
+        int score = 1000 + (exact_case ? 50 : 0);
+        if (candidate.size() == query.size()) {
+            score += 100;
+        }
+        return score;
+    }
+
+    int score = 0;
+    std::size_t qi = 0;
+    std::optional<std::size_t> prev_match;
+
+    for (std::size_t ci = 0; ci < candidate.size() && qi < query.size(); ++ci) {
+        if (to_lower_ascii(candidate[ci]) == to_lower_ascii(query[qi])) {
+            if (is_word_boundary(candidate, ci)) {
+                score += 25;
+            }
+            if (prev_match) {
+                if (ci == *prev_match + 1) {
+                    score += 15;
+                } else {
+                    score -= static_cast<int>(ci - *prev_match - 1);
+                }
+            } else {
+                score -= static_cast<int>(ci);
+            }
+            if (candidate[ci] == query[qi]) {
+                score += 2;
+            }
+            prev_match = ci;
+            ++qi;
+        }
+    }
+
+    if (qi != query.size()) {
+        return std::nullopt;
+    }
+    return score;
 }
 
 void collect_suggestions(const CommandNode& node,
-                         const std::string& prefix,
+                         const std::string& query,
                          std::size_t replace_start,
                          std::size_t replace_end,
                          std::vector<Suggestion>& out) {
-    for (const auto& [word, child] : node.literals) {
-        if (starts_with(word, prefix)) {
-            out.push_back(Suggestion{word, child->description, replace_start, replace_end});
+    auto try_add = [&](std::string text, const std::string& desc) {
+        if (auto sc = fuzzy_score(text, query)) {
+            out.push_back(Suggestion{
+                std::move(text),
+                desc,
+                replace_start,
+                replace_end,
+                *sc,
+                true,
+            });
         }
+    };
+
+    for (const auto& [word, child] : node.literals) {
+        try_add(word, child->description);
     }
 
     for (const auto& child : node.arguments) {
         const auto& spec = *child->arg_spec;
         if (spec.custom_suggester) {
-            for (const auto& cand : spec.custom_suggester(prefix)) {
-                if (starts_with(cand, prefix)) {
-                    out.push_back(Suggestion{cand, child->description, replace_start, replace_end});
-                }
+            for (const auto& cand : spec.custom_suggester(query)) {
+                try_add(cand, child->description);
             }
         } else if (spec.type == ArgType::Enum) {
             for (const auto& val : spec.enum_values) {
-                if (starts_with(val, prefix)) {
-                    out.push_back(Suggestion{val, child->description, replace_start, replace_end});
-                }
+                try_add(val, child->description);
             }
         } else if (spec.type == ArgType::Bool) {
-            for (const char* val : {"true", "false"}) {
-                if (starts_with(val, prefix)) {
-                    out.push_back(Suggestion{val, child->description, replace_start, replace_end});
-                }
-            }
-        } else if (prefix.empty()) {
+            try_add("true", child->description);
+            try_add("false", child->description);
+        } else if (query.empty()) {
             out.push_back(Suggestion{
                 format_arg_usage(spec),
                 child->description,
                 replace_start,
                 replace_end,
+                -1000,
+                false,
             });
         }
     }
 
     std::sort(out.begin(), out.end(),
               [](const Suggestion& a, const Suggestion& b) {
+                  if (a.insertable != b.insertable) return a.insertable > b.insertable;
+                  if (a.score != b.score) return a.score > b.score;
+                  if (a.text.size() != b.text.size()) return a.text.size() < b.text.size();
                   return a.text < b.text;
               });
+}
+
+void collect_suggestions_at_cursor(const CommandNode& root,
+                                   const std::string& input,
+                                   std::size_t cursor,
+                                   std::vector<Suggestion>& out) {
+    const std::size_t clamped = std::min(cursor, input.size());
+    const LexResult prefix_lex = tokenize(std::string_view(input).substr(0, clamped));
+
+    if (prefix_lex.tokens.empty()) {
+        collect_suggestions(root, "", clamped, clamped, out);
+        return;
+    }
+
+    // If cursor sits inside a token, extend replace_end to the full token end.
+    std::size_t replace_end = clamped;
+    if (!prefix_lex.ends_with_space) {
+        const LexResult full_lex = tokenize(input);
+        const std::size_t last_start = prefix_lex.tokens.back().start;
+        for (const auto& t : full_lex.tokens) {
+            if (t.start == last_start) {
+                replace_end = t.end;
+                break;
+            }
+        }
+    }
+
+    const std::size_t complete_count = prefix_lex.ends_with_space
+                                           ? prefix_lex.tokens.size()
+                                           : prefix_lex.tokens.size() - 1;
+
+    const CommandNode* cur = &root;
+    for (std::size_t i = 0; i < complete_count; ++i) {
+        const Token& tok = prefix_lex.tokens[i];
+        if (tok.unclosed_quote) {
+            return;
+        }
+
+        if (auto it = cur->literals.find(tok.value); it != cur->literals.end()) {
+            cur = it->second.get();
+            continue;
+        }
+
+        const CommandNode* next_node = nullptr;
+        for (const auto& arg_node : cur->arguments) {
+            const ArgSpec& spec = *arg_node->arg_spec;
+            if (spec.type == ArgType::GreedyString) {
+                return;
+            }
+            if (parse_argument(spec, tok.value).ok) {
+                next_node = arg_node.get();
+                break;
+            }
+        }
+        if (!next_node) {
+            return;
+        }
+        cur = next_node;
+    }
+
+    if (prefix_lex.ends_with_space) {
+        collect_suggestions(*cur, "", clamped, clamped, out);
+    } else {
+        const Token& active_tok = prefix_lex.tokens.back();
+        collect_suggestions(*cur, active_tok.value, active_tok.start, replace_end, out);
+    }
 }
 
 } // namespace
@@ -389,12 +535,12 @@ void Command_Tree::merge_node(CommandNode& parent, std::unique_ptr<CommandNode> 
     }
 }
 
-ParseResult Command_Tree::analyze(const std::string& input) const {
+ParseResult Command_Tree::analyze(const std::string& input, std::size_t cursor) const {
     ParseResult result;
-    const LexResult lex = tokenize(input);
+    collect_suggestions_at_cursor(root_, input, cursor, result.suggestions);
 
+    const LexResult lex = tokenize(input);
     if (lex.tokens.empty()) {
-        collect_suggestions(root_, "", 0, input.size(), result.suggestions);
         result.error_message = "Empty command";
         result.error_pos = 0;
         return result;
@@ -405,7 +551,6 @@ ParseResult Command_Tree::analyze(const std::string& input) const {
 
     for (std::size_t idx = 0; idx < lex.tokens.size(); ++idx) {
         const Token& tok = lex.tokens[idx];
-        const bool is_last = (idx + 1 == lex.tokens.size());
 
         if (tok.unclosed_quote) {
             result.spans.push_back({tok.start, tok.end, HighlightKind::Error});
@@ -416,12 +561,7 @@ ParseResult Command_Tree::analyze(const std::string& input) const {
 
         if (auto it = cur->literals.find(tok.value); it != cur->literals.end()) {
             result.spans.push_back({tok.start, tok.end, HighlightKind::Literal});
-            const CommandNode* parent_node = cur;
             cur = it->second.get();
-
-            if (is_last && !lex.ends_with_space) {
-                collect_suggestions(*parent_node, tok.value, tok.start, tok.end, result.suggestions);
-            }
             continue;
         }
 
@@ -446,10 +586,6 @@ ParseResult Command_Tree::analyze(const std::string& input) const {
                 result.spans.push_back({tok.start, tok.end, arg_color_for_depth(arg_depth)});
                 ++arg_depth;
                 matched_arg = arg_node.get();
-
-                if (is_last && !lex.ends_with_space) {
-                    collect_suggestions(*cur, tok.value, tok.start, tok.end, result.suggestions);
-                }
                 cur = arg_node.get();
                 break;
             } else if (first_error.empty()) {
@@ -466,10 +602,6 @@ ParseResult Command_Tree::analyze(const std::string& input) const {
             result.spans.push_back({lex.tokens[rest_i].start, lex.tokens[rest_i].end, HighlightKind::Error});
         }
 
-        if (is_last && !lex.ends_with_space) {
-            collect_suggestions(*cur, tok.value, tok.start, tok.end, result.suggestions);
-        }
-
         result.error_pos = tok.start;
         if (!first_error.empty()) {
             result.error_message = std::move(first_error);
@@ -479,10 +611,6 @@ ParseResult Command_Tree::analyze(const std::string& input) const {
             result.error_message = "Unexpected argument '" + tok.value + "'";
         }
         return result;
-    }
-
-    if (lex.ends_with_space) {
-        collect_suggestions(*cur, "", input.size(), input.size(), result.suggestions);
     }
 
     if (cur->action) {
@@ -532,6 +660,63 @@ void Command_Tree::collect_commands(const CommandNode& node,
         std::string next = prefix.empty() ? label : (prefix + " " + label);
         collect_commands(*child, next, out);
     }
+}
+
+bool CompletionSession::tab_next(const Command_Tree& tree, std::string& input, std::size_t& cursor) {
+    return step(tree, input, cursor, +1);
+}
+
+bool CompletionSession::tab_prev(const Command_Tree& tree, std::string& input, std::size_t& cursor) {
+    return step(tree, input, cursor, -1);
+}
+
+void CompletionSession::reset() {
+    active_ = false;
+    candidates_.clear();
+    index_ = 0;
+    anchor_start_ = 0;
+    current_end_ = 0;
+}
+
+bool CompletionSession::step(const Command_Tree& tree,
+                             std::string& input,
+                             std::size_t& cursor,
+                             int delta) {
+    if (!active_) {
+        ParseResult res = tree.analyze(input, cursor);
+        candidates_.clear();
+        for (auto& s : res.suggestions) {
+            if (s.insertable) {
+                candidates_.push_back(std::move(s));
+            }
+        }
+        if (candidates_.empty()) {
+            return false;
+        }
+        anchor_start_ = candidates_[0].replace_start;
+        current_end_ = candidates_[0].replace_end;
+        index_ = (delta >= 0) ? 0 : (candidates_.size() - 1);
+        active_ = true;
+        apply_current(input, cursor);
+        return true;
+    }
+
+    if (candidates_.empty()) {
+        reset();
+        return false;
+    }
+
+    const std::size_t n = candidates_.size();
+    index_ = (delta >= 0) ? ((index_ + 1) % n) : ((index_ + n - 1) % n);
+    apply_current(input, cursor);
+    return true;
+}
+
+void CompletionSession::apply_current(std::string& input, std::size_t& cursor) {
+    const std::string& replacement = candidates_[index_].text;
+    input.replace(anchor_start_, current_end_ - anchor_start_, replacement);
+    current_end_ = anchor_start_ + replacement.size();
+    cursor = current_end_;
 }
 
 } // namespace crux

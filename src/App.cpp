@@ -1,5 +1,6 @@
 #include "crux/App.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <utility>
 
@@ -18,9 +19,21 @@ std::string join_path(const std::vector<std::string>& path) {
     return out;
 }
 
+std::string format_log_entry(const LogEntry& e) {
+    return "[" + e.timestamp + "] [" + log_level_name(e.level) + "] [" + e.source + "] " + e.message;
+}
+
 } // namespace
 
-App::App(std::string name) : name_(std::move(name)) {
+App::App(std::string name)
+    : name_(std::move(name)),
+      console_sink_([](const std::string& line, bool is_error) {
+          if (is_error) {
+              std::cout << "\x1b[31m" << line << "\x1b[0m\n";
+          } else {
+              std::cout << line << "\n";
+          }
+      }) {
     register_builtins();
 }
 
@@ -31,6 +44,25 @@ App& App::set_log_file(const std::string& path) {
     return *this;
 }
 
+App& App::set_console_sink(ConsoleSink sink) {
+    if (sink) {
+        console_sink_ = std::move(sink);
+    }
+    return *this;
+}
+
+void App::print(const std::string& line) const {
+    if (console_sink_) {
+        console_sink_(line, false);
+    }
+}
+
+void App::print_error(const std::string& line) const {
+    if (console_sink_) {
+        console_sink_(line, true);
+    }
+}
+
 App& App::bind(std::vector<std::string> path,
                std::vector<std::string> exec_argv,
                std::string description) {
@@ -38,10 +70,11 @@ App& App::bind(std::vector<std::string> path,
     ExternalCommand cmd{std::move(path), std::move(exec_argv), std::move(description)};
 
     OutputSink sink{
-        .on_stdout = [this, source](const std::string& line) {
-            logger_.info(source, line);
+        .on_stdout = [this](const std::string& line) {
+            print(line);
         },
         .on_stderr = [this, source](const std::string& line) {
+            print_error(line);
             logger_.error(source, line);
         },
     };
@@ -66,18 +99,40 @@ void App::register_builtins() {
     tree_.add(literal("help")
         .desc("List available commands")
         .executes([this](const CommandContext&) {
-            for (const auto& cmd : tree_.list_commands()) {
-                logger_.info(name_, cmd.usage + (cmd.description.empty() ? "" : "  - " + cmd.description));
+            auto cmds = tree_.list_commands();
+            std::size_t max_len = 0;
+            for (const auto& cmd : cmds) {
+                max_len = std::max(max_len, cmd.usage.size());
+            }
+            for (const auto& cmd : cmds) {
+                if (cmd.description.empty()) {
+                    print("  " + cmd.usage);
+                } else {
+                    std::string pad(max_len - cmd.usage.size() + 2, ' ');
+                    print("  " + cmd.usage + pad + "- " + cmd.description);
+                }
             }
         }));
 
-    tree_.add(literal("clear")
-        .desc("Clear log buffer")
-        .executes([this](const CommandContext&) {
-            logger_.clear();
-        }));
-
     tree_.add(literal("log")
+        .then(literal("show")
+            .desc("Show recent log entries")
+            .executes([this](const CommandContext&) {
+                auto entries = logger_.snapshot();
+                if (entries.empty()) {
+                    print("(no log entries)");
+                    return;
+                }
+                for (const auto& e : entries) {
+                    print(format_log_entry(e));
+                }
+            }))
+        .then(literal("clear")
+            .desc("Clear in-memory log buffer")
+            .executes([this](const CommandContext&) {
+                logger_.clear();
+                print("Log buffer cleared.");
+            }))
         .then(literal("level")
             .then(arg_enum("lvl", {"debug", "info", "warn", "error"})
                 .desc("Set minimum log level")
@@ -88,6 +143,7 @@ void App::register_builtins() {
                     else if (lvl == "warn")  logger_.set_min_level(LogLevel::Warn);
                     else if (lvl == "error") logger_.set_min_level(LogLevel::Error);
                     logger_.info(name_, "Log level set to " + lvl);
+                    print("Log level set to " + lvl);
                 }))));
 
     tree_.add(literal("quit")
@@ -98,16 +154,9 @@ void App::register_builtins() {
 }
 
 int App::run() {
-    logger_.set_listener([](const LogEntry& e) {
-        std::ostream& os = (e.level == LogLevel::Error) ? std::cerr : std::cout;
-        os << "[" << e.timestamp << "] "
-           << "[" << log_level_name(e.level) << "] "
-           << "[" << e.source << "] "
-           << e.message << "\n";
-    });
-
     running_ = true;
-    logger_.info(name_, "Ready. Type 'help' for available commands.");
+    logger_.info(name_, "Application started");
+    print(name_ + " ready. Type 'help' for available commands.");
 
     std::string line;
     while (running_) {
@@ -119,12 +168,17 @@ int App::run() {
             continue;
         }
 
+        logger_.info(name_, "exec: " + line);
         auto res = tree_.execute_command(line);
         if (!res.ok) {
-            logger_.error(name_, res.error_message + " (at col " + std::to_string(res.error_pos) + ")");
+            print_error("Error: " + res.error_message);
+            print_error("  " + line);
+            print_error("  " + std::string(res.error_pos, ' ') + "^");
         }
     }
 
+    logger_.info(name_, "Application exiting");
+    logger_.flush();
     return 0;
 }
 

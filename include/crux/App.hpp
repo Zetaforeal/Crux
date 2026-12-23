@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -8,11 +9,14 @@
 
 namespace crux {
 
+using ConsoleSink = std::function<void(const std::string& line, bool is_error)>;
+
 class App {
 public:
     explicit App(std::string name);
 
     App& set_log_file(const std::string& path);
+    App& set_console_sink(ConsoleSink sink);
 
     App& bind(std::vector<std::string> path,
               std::vector<std::string> exec_argv,
@@ -21,6 +25,9 @@ public:
     App& bind_native(CommandBuilder builder);
 
     App& load_manifest(const std::string& file_path);
+
+    void print(const std::string& line) const;
+    void print_error(const std::string& line) const;
 
     Logger& logger() { return logger_; }
     Command_Tree& commands() { return tree_; }
@@ -33,6 +40,7 @@ private:
     std::string name_;
     Logger logger_;
     Command_Tree tree_;
+    ConsoleSink console_sink_;
     bool running_ = false;
 };
 
