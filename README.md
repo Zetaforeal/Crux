@@ -104,6 +104,65 @@ with crux.App("PingPy") as app:
 
 > Full runnable C++20, C11, and Python examples are available in [examples/](examples/README.md).
 
+## Using Crux in Your Project
+
+### C++20 (CMake `FetchContent`)
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+    crux
+    GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
+    GIT_TAG        v0.1.0
+    GIT_SHALLOW    TRUE
+)
+set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(crux)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE crux_core)
+```
+
+*(You can also vendor the repository and use `add_subdirectory(third_party/Crux)` + `target_link_libraries(my_app PRIVATE crux_core)`.)*
+
+### C11 (`libcrux.so` Shared Library)
+
+Build the shared library first:
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target crux
+```
+
+Then include `crux/crux_c.h` and link against `libcrux`:
+
+```bash
+gcc -std=c11 main.c \
+  -I/path/to/Crux/include \
+  -L/path/to/Crux/build -lcrux \
+  -Wl,-rpath,/path/to/Crux/build \
+  -o my_app
+```
+
+### Python 3 (Zero-Dependency `ctypes`)
+
+1. Build `libcrux.so` (`cmake --build build --target crux`).
+2. Add `bindings/python` to `PYTHONPATH` (or copy `bindings/python/crux.py` into your project).
+3. Point Crux to the shared library via `CRUX_LIB` or `lib_path`:
+
+```bash
+PYTHONPATH=/path/to/Crux/bindings/python \
+CRUX_LIB=/path/to/Crux/build/libcrux.so \
+python3 my_app.py
+```
+
+Or pass it directly in Python:
+
+```python
+with crux.App("MyApp", lib_path="/path/to/libcrux.so") as app:
+    ...
+```
+
 ## Pattern Syntax
 
 | Syntax | Meaning | Example |

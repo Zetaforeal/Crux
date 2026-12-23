@@ -105,6 +105,65 @@ with crux.App("PingPy") as app:
 
 > 完整的 C++20、C11 与 Python 可运行示例请参见 [examples/](examples/README.md)。
 
+## 在你的项目中引入 Crux
+
+### C++20（CMake `FetchContent`）
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+    crux
+    GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
+    GIT_TAG        v0.1.0
+    GIT_SHALLOW    TRUE
+)
+set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(crux)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE crux_core)
+```
+
+*（也可以将仓库作为子模块放入项目，通过 `add_subdirectory(third_party/Crux)` 后链接 `crux_core`。）*
+
+### C11（链接动态库 `libcrux.so`）
+
+先编译出共享库：
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target crux
+```
+
+在代码中 `#include "crux/crux_c.h"` 并链接 `libcrux`：
+
+```bash
+gcc -std=c11 main.c \
+  -I/path/to/Crux/include \
+  -L/path/to/Crux/build -lcrux \
+  -Wl,-rpath,/path/to/Crux/build \
+  -o my_app
+```
+
+### Python 3（零依赖 `ctypes` 绑定）
+
+1. 先编译出 `libcrux.so`（`cmake --build build --target crux`）。
+2. 将 `bindings/python` 加入 `PYTHONPATH`（或直接复制 `bindings/python/crux.py` 到你的项目中）。
+3. 通过环境变量 `CRUX_LIB` 或参数 `lib_path` 指定动态库路径：
+
+```bash
+PYTHONPATH=/path/to/Crux/bindings/python \
+CRUX_LIB=/path/to/Crux/build/libcrux.so \
+python3 my_app.py
+```
+
+或在 Python 代码中显式指定：
+
+```python
+with crux.App("MyApp", lib_path="/path/to/libcrux.so") as app:
+    ...
+```
+
 ## Pattern 语法
 
 | 语法 | 含义 | 示例 |
