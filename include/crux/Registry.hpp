@@ -13,6 +13,8 @@ struct ExternalCommand {
     std::vector<std::string> path;
     std::vector<std::string> exec_argv;
     std::string description;
+    bool allow_args = true;
+    bool end_of_options = false;
 };
 
 struct OutputSink {

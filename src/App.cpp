@@ -1,7 +1,9 @@
 #include "crux/App.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <iostream>
+#include <string_view>
 #include <utility>
 
 #include "crux/Registry.hpp"
@@ -19,6 +21,49 @@ std::string join_path(const std::vector<std::string>& path) {
     return out;
 }
 
+std::string sanitize_terminal_text(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    const std::size_t n = text.size();
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(text[i]);
+        if (ch == 0x1b) {
+            if (i + 1 < n && text[i + 1] == '[') {
+                // Skip CSI sequence: ESC [ ... final_byte(0x40..0x7e)
+                i += 2;
+                while (i < n && (static_cast<unsigned char>(text[i]) < 0x40 ||
+                                 static_cast<unsigned char>(text[i]) > 0x7e)) {
+                    ++i;
+                }
+                continue;
+            }
+            if (i + 1 < n && text[i + 1] == ']') {
+                // Skip OSC sequence: ESC ] ... (BEL or ST)
+                i += 2;
+                while (i < n) {
+                    if (text[i] == '\a') break;
+                    if (text[i] == 0x1b && i + 1 < n && text[i + 1] == '\\') {
+                        ++i;
+                        break;
+                    }
+                    ++i;
+                }
+                continue;
+            }
+            continue;
+        }
+        if (ch < 0x20 && ch != '\t') {
+            continue;
+        }
+        if (ch == 0x7f) {
+            continue;
+        }
+        out.push_back(static_cast<char>(ch));
+    }
+    return out;
+}
+
 std::string format_log_entry(const LogEntry& e) {
     return "[" + e.timestamp + "] [" + log_level_name(e.level) + "] [" + e.source + "] " + e.message;
 }
@@ -28,10 +73,11 @@ std::string format_log_entry(const LogEntry& e) {
 App::App(std::string name)
     : name_(std::move(name)),
       console_sink_([](const std::string& line, bool is_error) {
+          std::string safe = sanitize_terminal_text(line);
           if (is_error) {
-              std::cout << "\x1b[31m" << line << "\x1b[0m\n";
+              std::cout << "\x1b[31m" << safe << "\x1b[0m\n";
           } else {
-              std::cout << line << "\n";
+              std::cout << safe << "\n";
           }
       }) {
     register_builtins();
@@ -65,9 +111,17 @@ void App::print_error(const std::string& line) const {
 
 App& App::bind(std::vector<std::string> path,
                std::vector<std::string> exec_argv,
-               std::string description) {
+               std::string description,
+               bool allow_args,
+               bool end_of_options) {
     const std::string source = join_path(path);
-    ExternalCommand cmd{std::move(path), std::move(exec_argv), std::move(description)};
+    ExternalCommand cmd{
+        std::move(path),
+        std::move(exec_argv),
+        std::move(description),
+        allow_args,
+        end_of_options,
+    };
 
     OutputSink sink{
         .on_stdout = [this](const std::string& line) {
@@ -90,13 +144,18 @@ App& App::bind_native(CommandBuilder builder) {
 
 App& App::load_manifest(const std::string& file_path) {
     for (auto& cmd : load_config(file_path)) {
-        bind(std::move(cmd.path), std::move(cmd.exec_argv), std::move(cmd.description));
+        bind(std::move(cmd.path),
+             std::move(cmd.exec_argv),
+             std::move(cmd.description),
+             cmd.allow_args,
+             cmd.end_of_options);
     }
     return *this;
 }
 
 void App::register_builtins() {
     tree_.add(literal("help")
+        .protect()
         .desc("List available commands")
         .executes([this](const CommandContext&) {
             auto cmds = tree_.list_commands();
@@ -115,7 +174,9 @@ void App::register_builtins() {
         }));
 
     tree_.add(literal("log")
+        .protect()
         .then(literal("show")
+            .protect()
             .desc("Show recent log entries")
             .executes([this](const CommandContext&) {
                 auto entries = logger_.snapshot();
@@ -128,13 +189,16 @@ void App::register_builtins() {
                 }
             }))
         .then(literal("clear")
+            .protect()
             .desc("Clear in-memory log buffer")
             .executes([this](const CommandContext&) {
                 logger_.clear();
                 print("Log buffer cleared.");
             }))
         .then(literal("level")
+            .protect()
             .then(arg_enum("lvl", {"debug", "info", "warn", "error"})
+                .protect()
                 .desc("Set minimum log level")
                 .executes([this](const CommandContext& ctx) {
                     const std::string& lvl = ctx.get_string("lvl");
@@ -147,6 +211,7 @@ void App::register_builtins() {
                 }))));
 
     tree_.add(literal("quit")
+        .protect()
         .desc("Exit application")
         .executes([this](const CommandContext&) {
             running_ = false;
@@ -169,11 +234,16 @@ int App::run() {
         }
 
         logger_.info(name_, "exec: " + line);
-        auto res = tree_.execute_command(line);
-        if (!res.ok) {
-            print_error("Error: " + res.error_message);
-            print_error("  " + line);
-            print_error("  " + std::string(res.error_pos, ' ') + "^");
+        try {
+            auto res = tree_.execute_command(line);
+            if (!res.ok) {
+                print_error("Error: " + res.error_message);
+                print_error("  " + line);
+                print_error("  " + std::string(res.error_pos, ' ') + "^");
+            }
+        } catch (const std::exception& ex) {
+            print_error(std::string("Command failed: ") + ex.what());
+            logger_.error(name_, std::string("Unhandled exception: ") + ex.what());
         }
     }
 

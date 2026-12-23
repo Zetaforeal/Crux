@@ -103,6 +103,7 @@ struct CommandNode {
     std::string description;
     std::optional<ArgSpec> arg_spec;
     CommandHandler action;
+    bool protected_node = false;
     StringMap<std::unique_ptr<CommandNode>> literals;
     std::vector<std::unique_ptr<CommandNode>> arguments;
 
@@ -126,6 +127,7 @@ public:
     CommandBuilder&& then(CommandBuilder child);
     CommandBuilder&& desc(std::string description);
     CommandBuilder&& executes(CommandHandler handler);
+    CommandBuilder&& protect(bool enabled = true);
 
     std::unique_ptr<CommandNode> build();
 

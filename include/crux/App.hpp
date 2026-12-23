@@ -20,7 +20,9 @@ public:
 
     App& bind(std::vector<std::string> path,
               std::vector<std::string> exec_argv,
-              std::string description = {});
+              std::string description = {},
+              bool allow_args = true,
+              bool end_of_options = false);
 
     App& bind_native(CommandBuilder builder);
 

@@ -250,10 +250,12 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
                 if (ci == *prev_match + 1) {
                     score += 15;
                 } else {
-                    score -= static_cast<int>(ci - *prev_match - 1);
+                    const std::size_t gap = std::min<std::size_t>(ci - *prev_match - 1, 1000);
+                    score -= static_cast<int>(gap);
                 }
             } else {
-                score -= static_cast<int>(ci);
+                const std::size_t lead = std::min<std::size_t>(ci, 1000);
+                score -= static_cast<int>(lead);
             }
             if (candidate[ci] == query[qi]) {
                 score += 2;
@@ -327,24 +329,32 @@ void collect_suggestions(const CommandNode& node,
               });
 }
 
-void merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child) {
-    if (!child) return;
+constexpr std::size_t kMaxTreeDepth = 32;
 
-    auto merge_into = [](CommandNode& existing, std::unique_ptr<CommandNode> incoming) {
-        if (!incoming->description.empty()) {
-            existing.description = std::move(incoming->description);
-        }
-        if (incoming->action) {
-            existing.action = std::move(incoming->action);
-        }
-        if (incoming->arg_spec) {
-            existing.arg_spec = std::move(incoming->arg_spec);
+void merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child, std::size_t depth = 0) {
+    if (!child || depth >= kMaxTreeDepth) return;
+
+    auto merge_into = [depth](CommandNode& existing, std::unique_ptr<CommandNode> incoming) {
+        const bool can_overwrite = !existing.protected_node || incoming->protected_node;
+        if (can_overwrite) {
+            if (!incoming->description.empty()) {
+                existing.description = std::move(incoming->description);
+            }
+            if (incoming->action) {
+                existing.action = std::move(incoming->action);
+            }
+            if (incoming->arg_spec) {
+                existing.arg_spec = std::move(incoming->arg_spec);
+            }
+            if (incoming->protected_node) {
+                existing.protected_node = true;
+            }
         }
         for (auto& [_, sub] : incoming->literals) {
-            merge_child_node(existing, std::move(sub));
+            merge_child_node(existing, std::move(sub), depth + 1);
         }
         for (auto& sub : incoming->arguments) {
-            merge_child_node(existing, std::move(sub));
+            merge_child_node(existing, std::move(sub), depth + 1);
         }
     };
 
@@ -369,11 +379,18 @@ void merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child) {
 }
 
 struct CursorTarget {
-    std::size_t token_index = 0; // Collect suggestions from node before consuming this token.
+    std::size_t token_index = 0;
     std::string query_owned;
-    std::string_view query;
+    std::size_t query_start = 0;
+    std::size_t query_len = 0;
+    bool use_owned = false;
     std::size_t replace_start = 0;
     std::size_t replace_end = 0;
+
+    std::string_view query(std::string_view input) const noexcept {
+        return use_owned ? std::string_view(query_owned)
+                         : input.substr(query_start, query_len);
+    }
 };
 
 CursorTarget resolve_cursor_target(std::string_view input,
@@ -399,12 +416,14 @@ CursorTarget resolve_cursor_target(std::string_view input,
             target.replace_start = tok.start;
             target.replace_end = tok.end;
             if (!tok.quoted) {
-                target.query = input.substr(tok.start, clamped - tok.start);
+                target.query_start = tok.start;
+                target.query_len = clamped - tok.start;
+                target.use_owned = false;
             } else {
                 auto sub = tokenize(input.substr(tok.start, clamped - tok.start));
                 if (!sub.empty()) {
                     target.query_owned = std::move(sub[0].unescaped);
-                    target.query = target.query_owned;
+                    target.use_owned = true;
                 }
             }
             return target;
@@ -492,6 +511,11 @@ CommandBuilder&& CommandBuilder::desc(std::string description) {
 
 CommandBuilder&& CommandBuilder::executes(CommandHandler handler) {
     node_->action = std::move(handler);
+    return std::move(*this);
+}
+
+CommandBuilder&& CommandBuilder::protect(bool enabled) {
+    node_->protected_node = enabled;
     return std::move(*this);
 }
 
@@ -588,7 +612,7 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
 
     if (tokens.empty()) {
         if (need_suggestions) {
-            collect_suggestions(root_, target.query, target.replace_start, target.replace_end, result.suggestions);
+            collect_suggestions(root_, target.query(input), target.replace_start, target.replace_end, result.suggestions);
         }
         result.error_message = "Empty command";
         result.error_pos = 0;
@@ -605,7 +629,7 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
 
     for (std::size_t idx = 0; idx < tokens.size(); ++idx) {
         if (need_suggestions && !suggestions_collected && idx == target.token_index) {
-            collect_suggestions(*cur, target.query, target.replace_start, target.replace_end, result.suggestions);
+            collect_suggestions(*cur, target.query(input), target.replace_start, target.replace_end, result.suggestions);
             suggestions_collected = true;
             if (!need_spans && !need_context) {
                 return result;
@@ -692,7 +716,7 @@ ParseResult Command_Tree::run_pipeline(std::string_view input,
     }
 
     if (need_suggestions && !suggestions_collected && target.token_index == tokens.size()) {
-        collect_suggestions(*cur, target.query, target.replace_start, target.replace_end, result.suggestions);
+        collect_suggestions(*cur, target.query(input), target.replace_start, target.replace_end, result.suggestions);
     }
 
     if (cur->action) {
