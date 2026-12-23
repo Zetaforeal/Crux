@@ -36,6 +36,9 @@ compile_commands.json
 *.swo
 *~
 
+# --- 本地 Agent 协作规则 ---
+agents.md
+
 # --- 运行日志、调试转储与临时文件 ---
 *.log
 core
