@@ -3,6 +3,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,7 +44,7 @@ public:
               std::vector<std::string> exec_argv,
               std::string description = {},
               bool allow_args = true,
-              bool end_of_options = false);
+              bool end_of_options = true);
 
     App& bind_native(CommandBuilder builder);
 
@@ -70,6 +71,7 @@ private:
     Command_Tree tree_;
     Command_History history_;
     std::string history_file_;
+    mutable std::mutex sink_mu_;
     ConsoleSink console_sink_;
     ConsoleClearSink console_clear_sink_;
     std::vector<std::unique_ptr<UiPlugin>> plugins_;

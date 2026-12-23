@@ -1,6 +1,7 @@
 #include "crux/App.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -76,6 +77,7 @@ App& App::set_history_file(const std::string& path) {
 
 App& App::set_console_sink(ConsoleSink sink) {
     if (sink) {
+        std::lock_guard lock(sink_mu_);
         console_sink_ = std::move(sink);
     }
     return *this;
@@ -83,24 +85,28 @@ App& App::set_console_sink(ConsoleSink sink) {
 
 App& App::set_console_clear_sink(ConsoleClearSink sink) {
     if (sink) {
+        std::lock_guard lock(sink_mu_);
         console_clear_sink_ = std::move(sink);
     }
     return *this;
 }
 
 void App::print(const std::string& line) const {
+    std::lock_guard lock(sink_mu_);
     if (console_sink_) {
         console_sink_(line, false);
     }
 }
 
 void App::print_error(const std::string& line) const {
+    std::lock_guard lock(sink_mu_);
     if (console_sink_) {
         console_sink_(line, true);
     }
 }
 
 void App::clear_console() const {
+    std::lock_guard lock(sink_mu_);
     if (console_clear_sink_) {
         console_clear_sink_();
     }
@@ -178,14 +184,16 @@ App& App::set_banner(std::string banner_text) {
 }
 
 App& App::add_plugin(std::unique_ptr<UiPlugin> plugin) {
-    if (plugin) {
+    if (!is_running() && plugin) {
         plugins_.push_back(std::move(plugin));
     }
     return *this;
 }
 
 App& App::clear_plugins() {
-    plugins_.clear();
+    if (!is_running()) {
+        plugins_.clear();
+    }
     return *this;
 }
 
@@ -283,18 +291,40 @@ void App::register_builtins() {
 }
 
 int App::run() {
-    running_.store(true, std::memory_order_relaxed);
+    bool expected = false;
+    if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return -1;
+    }
+
+    struct RunGuard {
+        std::atomic<bool>& flag;
+        ~RunGuard() { flag.store(false, std::memory_order_release); }
+    } run_guard{running_};
+
     logger_.info(name_, "Application started");
 
+    constexpr std::size_t kMaxNonTtyLineBytes = 16 * 1024;
+
     auto execute_line = [this](const std::string& line) -> bool {
+        constexpr std::size_t kMaxCaretIndent = 256;
         history_.push(line);
-        logger_.info(name_, "exec: " + line);
+
+        // Redact leading-space (ignorespace) commands from logs just like history.
+        const bool is_sensitive =
+            (!line.empty() && std::isspace(static_cast<unsigned char>(line[0]))) ||
+            [&] {
+                const std::string clean = detail::sanitize_text(line, false, true);
+                return !clean.empty() && std::isspace(static_cast<unsigned char>(clean[0]));
+            }();
+        logger_.info(name_, is_sensitive ? "exec: <redacted>" : ("exec: " + line));
+
         try {
             auto res = tree_.execute_command(line);
             if (!res.ok) {
                 print_error("Error: " + res.error_message);
                 print_error("  " + line);
-                print_error("  " + std::string(res.error_pos, ' ') + "^");
+                const std::size_t indent = std::min(res.error_pos, kMaxCaretIndent);
+                print_error("  " + std::string(indent, ' ') + "^");
             }
         } catch (const std::exception& ex) {
             print_error(std::string("Command failed: ") + ex.what());
@@ -303,22 +333,26 @@ int App::run() {
             print_error("Command failed: unknown error");
             logger_.error(name_, "Unhandled non-standard exception");
         }
-        return running_.load(std::memory_order_relaxed);
+        return running_.load(std::memory_order_acquire);
     };
 
     int rc = 0;
     if (::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO)) {
-        ConsoleSink saved_sink = console_sink_;
-        ConsoleClearSink saved_clear = console_clear_sink_;
+        ConsoleSink saved_sink;
+        ConsoleClearSink saved_clear;
+        {
+            std::lock_guard lock(sink_mu_);
+            saved_sink = console_sink_;
+            saved_clear = console_clear_sink_;
+        }
+        auto restore_sinks = [this, saved_sink, saved_clear]() {
+            set_console_sink(saved_sink);
+            set_console_clear_sink(saved_clear);
+        };
         struct SinkGuard {
-            App* app;
-            ConsoleSink prev;
-            ConsoleClearSink prev_clear;
-            ~SinkGuard() {
-                app->set_console_sink(std::move(prev));
-                app->set_console_clear_sink(std::move(prev_clear));
-            }
-        } guard{this, std::move(saved_sink), std::move(saved_clear)};
+            decltype(restore_sinks)& fn;
+            ~SinkGuard() { fn(); }
+        } guard{restore_sinks};
 
         TuiHooks hooks{
             .app_name = name_,
@@ -329,16 +363,39 @@ int App::run() {
             .on_execute = execute_line,
             .set_console_sink = [this](ConsoleSink sink) { set_console_sink(std::move(sink)); },
             .set_console_clear_sink = [this](ConsoleClearSink sink) { set_console_clear_sink(std::move(sink)); },
+            .restore_console_sinks = restore_sinks,
         };
         rc = run_tui(hooks);
     } else {
         print(name_ + " ready. Type 'help' for available commands.");
 
         std::string line;
-        while (running_.load(std::memory_order_relaxed)) {
+        while (running_.load(std::memory_order_acquire)) {
             std::cout << name_ << "> " << std::flush;
-            if (!std::getline(std::cin, line)) {
+            line.clear();
+            int ch = 0;
+            bool got_any = false;
+            bool overlong = false;
+            while ((ch = std::cin.get()) != std::char_traits<char>::eof()) {
+                got_any = true;
+                if (ch == '\n') {
+                    break;
+                }
+                if (line.size() < kMaxNonTtyLineBytes) {
+                    line.push_back(static_cast<char>(ch));
+                } else {
+                    overlong = true;
+                }
+            }
+            if (!got_any) {
                 break;
+            }
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (overlong) {
+                print_error("Error: Input line exceeds maximum length");
+                continue;
             }
             if (line.empty()) {
                 continue;

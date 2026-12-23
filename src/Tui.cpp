@@ -353,9 +353,10 @@ int run_tui(const TuiHooks& hooks) {
         }
     });
 
-    // RAII teardown guarantees listener reset & worker join on any exit path.
+    // RAII teardown guarantees console sinks & listener reset BEFORE stack locals destruct.
     struct TuiCleanup {
         Logger* logger;
+        const std::function<void()>& restore_console_sinks;
         std::mutex& queue_mu;
         std::condition_variable& queue_cv;
         std::deque<std::string>& cmd_queue;
@@ -373,8 +374,11 @@ int run_tui(const TuiHooks& hooks) {
             if (worker.joinable()) {
                 worker.join();
             }
+            if (restore_console_sinks) {
+                restore_console_sinks();
+            }
         }
-    } cleanup{hooks.logger, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
+    } cleanup{hooks.logger, hooks.restore_console_sinks, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
 
     auto component = Renderer([&] {
         redraw_pending.store(false, std::memory_order_release);

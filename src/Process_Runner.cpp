@@ -8,12 +8,26 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <string_view>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 namespace crux {
 
 namespace {
+
+std::string format_errno(int err) {
+    char buf[128]{};
+#if defined(_GNU_SOURCE) && defined(__GLIBC__)
+    const char* msg = ::strerror_r(err, buf, sizeof(buf));
+    return msg ? std::string(msg) : ("errno " + std::to_string(err));
+#else
+    if (::strerror_r(err, buf, sizeof(buf)) == 0) {
+        return std::string(buf);
+    }
+    return "errno " + std::to_string(err);
+#endif
+}
 
 class UniqueFd {
 public:
@@ -36,12 +50,27 @@ private:
     int fd_ = -1;
 };
 
+bool ensure_fd_above_stdio(UniqueFd& fd_holder) {
+    const int cur = fd_holder.get();
+    if (cur < 0 || cur >= 3) {
+        return true;
+    }
+    const int duped = ::fcntl(cur, F_DUPFD_CLOEXEC, 3);
+    if (duped < 0) {
+        return false;
+    }
+    fd_holder.reset(duped);
+    return true;
+}
+
 class ChildReaper {
 public:
     explicit ChildReaper(pid_t pid) noexcept : pid_(pid) {}
     ~ChildReaper() {
         if (pid_ > 0) {
-            ::kill(pid_, SIGKILL);
+            if (::kill(-pid_, SIGKILL) != 0) {
+                ::kill(pid_, SIGKILL);
+            }
             int status = 0;
             while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
         }
@@ -61,7 +90,9 @@ public:
 
     int terminate_and_wait() noexcept {
         if (pid_ <= 0) return 0;
-        ::kill(pid_, SIGTERM);
+        if (::kill(-pid_, SIGTERM) != 0) {
+            ::kill(pid_, SIGTERM);
+        }
         int status = 0;
         for (int i = 0; i < 10; ++i) {
             pid_t r = ::waitpid(pid_, &status, WNOHANG);
@@ -71,7 +102,9 @@ public:
             }
             ::usleep(10000);
         }
-        ::kill(pid_, SIGKILL);
+        if (::kill(-pid_, SIGKILL) != 0) {
+            ::kill(pid_, SIGKILL);
+        }
         return wait();
     }
 
@@ -221,19 +254,24 @@ ProcessResult run_process(const std::vector<std::string>& argv,
 
     if (!create_pipe_cloexec(out_r, out_w) ||
         !create_pipe_cloexec(err_r, err_w) ||
-        !create_pipe_cloexec(exec_err_r, exec_err_w)) {
-        result.error = std::string("pipe failed: ") + std::strerror(errno);
+        !create_pipe_cloexec(exec_err_r, exec_err_w) ||
+        !ensure_fd_above_stdio(out_w) ||
+        !ensure_fd_above_stdio(err_w) ||
+        !ensure_fd_above_stdio(exec_err_w)) {
+        result.error = "pipe failed: " + format_errno(errno);
         return result;
     }
 
     pid_t pid = ::fork();
     if (pid < 0) {
-        result.error = std::string("fork failed: ") + std::strerror(errno);
+        result.error = "fork failed: " + format_errno(errno);
         return result;
     }
 
     if (pid == 0) {
         // Child: strictly async-signal-safe calls only.
+        ::setpgid(0, 0);
+
         int devnull = ::open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             if (devnull != STDIN_FILENO) {
@@ -251,9 +289,18 @@ ProcessResult run_process(const std::vector<std::string>& argv,
 
         // Close all inherited FDs except stdin/stdout/stderr and exec_err_w (which is O_CLOEXEC).
         const int keep_err_fd = exec_err_w.get();
-        for (int fd = 3; fd < max_fd; ++fd) {
-            if (fd != keep_err_fd) {
-                ::close(fd);
+        bool closed_via_range = false;
+#if defined(__linux__) && defined(SYS_close_range)
+        bool ok_lo = (keep_err_fd <= 3) ||
+                     (::syscall(SYS_close_range, 3U, static_cast<unsigned int>(keep_err_fd - 1), 0U) == 0);
+        bool ok_hi = (::syscall(SYS_close_range, static_cast<unsigned int>(keep_err_fd + 1), ~0U, 0U) == 0);
+        closed_via_range = ok_lo && ok_hi;
+#endif
+        if (!closed_via_range) {
+            for (int fd = 3; fd < max_fd; ++fd) {
+                if (fd != keep_err_fd) {
+                    ::close(fd);
+                }
             }
         }
 
@@ -265,6 +312,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
         ::_exit(127);
     }
 
+    ::setpgid(pid, pid);
     ChildReaper reaper(pid);
     out_w.reset();
     err_w.reset();
@@ -279,7 +327,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
 
     if (n_err == static_cast<ssize_t>(sizeof(child_errno))) {
         reaper.wait();
-        result.error = "Failed to execute '" + argv[0] + "': " + std::strerror(child_errno);
+        result.error = "Failed to execute '" + argv[0] + "': " + format_errno(child_errno);
         return result;
     }
 

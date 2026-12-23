@@ -98,12 +98,9 @@ def _load_library_cached(explicit_path: Optional[str]) -> ctypes.CDLL:
         resolved_dir = directory.resolve() if strict_bundled else None
         for name in names:
             candidate = directory / name
-            if strict_bundled:
-                if candidate.is_symlink() or not candidate.is_file():
-                    continue
-                if candidate.resolve().parent != resolved_dir:
-                    continue
-            elif not candidate.is_file():
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            if strict_bundled and candidate.resolve().parent != resolved_dir:
                 continue
             return _bind_symbols(ctypes.CDLL(str(candidate)))
 

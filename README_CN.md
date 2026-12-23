@@ -114,7 +114,7 @@ include(FetchContent)
 FetchContent_Declare(
     crux
     GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
-    GIT_TAG        v0.2.2
+    GIT_TAG        v0.3.1
     GIT_SHALLOW    TRUE
 )
 set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -128,7 +128,7 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 ### C11（链接动态库 `libcrux.so` / `libcrux.dylib`）
 
-直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.2.2-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
+直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.3.1-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -151,10 +151,10 @@ gcc -std=c11 main.c \
 
 ```bash
 # Linux (x86_64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-linux_x86_64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-linux_x86_64.whl
 
 # macOS (Apple Silicon / arm64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-macosx_11_0_arm64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-macosx_11_0_arm64.whl
 ```
 
 安装完成后直接 `import crux` 即可使用：

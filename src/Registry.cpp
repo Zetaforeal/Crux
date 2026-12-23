@@ -289,10 +289,10 @@ std::optional<ArgSpec> parse_arg_slot(std::string_view slot) {
             spec.int_max = hi;
         } else if (type_str == "double") {
             spec.type = ArgType::Double;
-        } else if (double lo = 0.0, hi = 0.0; parse_range(type_str, "double(", parse_double_sv, lo, hi)) {
+        } else if (double dlo = 0.0, dhi = 0.0; parse_range(type_str, "double(", parse_double_sv, dlo, dhi)) {
             spec.type = ArgType::Double;
-            spec.double_min = lo;
-            spec.double_max = hi;
+            spec.double_min = dlo;
+            spec.double_max = dhi;
         } else if (type_str == "bool") {
             spec.type = ArgType::Bool;
         } else if (type_str == "string") {

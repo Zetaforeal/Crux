@@ -81,6 +81,31 @@ inline std::string sanitize_text(std::string_view text,
     std::size_t run_start = 0;
     for (std::size_t i = 0; i < n; ++i) {
         const unsigned char ch = static_cast<unsigned char>(text[i]);
+
+        // Filter UTF-8 C1 controls (U+0080..U+009F: 0xC2 0x80..0x9F).
+        if (ch == 0xC2 && i + 1 < n) {
+            const unsigned char b1 = static_cast<unsigned char>(text[i + 1]);
+            if (b1 >= 0x80 && b1 <= 0x9F) {
+                if (!append_span(run_start, i)) break;
+                i += 1;
+                run_start = i + 1;
+                continue;
+            }
+        }
+
+        // Filter Unicode BiDi override/isolate controls (U+202A..U+202E, U+2066..U+2069).
+        if (ch == 0xE2 && i + 2 < n) {
+            const unsigned char b1 = static_cast<unsigned char>(text[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(text[i + 2]);
+            if ((b1 == 0x80 && b2 >= 0xAA && b2 <= 0xAE) ||
+                (b1 == 0x81 && b2 >= 0xA6 && b2 <= 0xA9)) {
+                if (!append_span(run_start, i)) break;
+                i += 2;
+                run_start = i + 1;
+                continue;
+            }
+        }
+
         if (ch >= 0x20 && ch != 0x7f) {
             continue;
         }

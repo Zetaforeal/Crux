@@ -740,32 +740,42 @@ CommandBuilder::CommandBuilder(std::unique_ptr<CommandNode> node)
     : node_(std::move(node)) {}
 
 CommandBuilder&& CommandBuilder::then(CommandBuilder child) {
-    merge_child_node(*node_, child.build());
+    if (node_) {
+        merge_child_node(*node_, child.build());
+    }
     return std::move(*this);
 }
 
 CommandBuilder&& CommandBuilder::desc(std::string description) {
-    node_->description = std::move(description);
+    if (node_) {
+        node_->description = std::move(description);
+    }
     return std::move(*this);
 }
 
 CommandBuilder&& CommandBuilder::executes(CommandHandler handler) {
-    node_->action = std::move(handler);
+    if (node_) {
+        node_->action = std::move(handler);
+    }
     return std::move(*this);
 }
 
 CommandBuilder&& CommandBuilder::protect(bool enabled) {
-    node_->protected_node = enabled;
+    if (node_) {
+        node_->protected_node = enabled;
+    }
     return std::move(*this);
 }
 
 CommandBuilder&& CommandBuilder::hide_in_help(bool hidden) {
-    node_->hidden_in_help = hidden;
+    if (node_) {
+        node_->hidden_in_help = hidden;
+    }
     return std::move(*this);
 }
 
 CommandBuilder&& CommandBuilder::with_default(ArgValue value, std::string display) {
-    if (node_->arg_spec) {
+    if (node_ && node_->arg_spec) {
         node_->arg_spec->default_value = std::move(value);
         node_->arg_spec->default_display = std::move(display);
     }
@@ -773,7 +783,7 @@ CommandBuilder&& CommandBuilder::with_default(ArgValue value, std::string displa
 }
 
 CommandBuilder&& CommandBuilder::option(ArgSpec spec) {
-    if (spec.name.empty()) {
+    if (!node_ || spec.name.empty()) {
         return std::move(*this);
     }
     spec.is_named_option = true;
@@ -788,6 +798,9 @@ CommandBuilder&& CommandBuilder::option(ArgSpec spec) {
 }
 
 CommandBuilder&& CommandBuilder::options(std::vector<ArgSpec> specs) {
+    if (!node_) {
+        return std::move(*this);
+    }
     node_->options.reserve(node_->options.size() + specs.size());
     for (auto& spec : specs) {
         option(std::move(spec));

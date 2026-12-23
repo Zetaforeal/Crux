@@ -22,9 +22,9 @@ cmake --build build --target crux example_ping_cpp example_ping_c
 - **Python 3 (pre-built wheel — no CMake required)**:
   ```bash
   # Linux (x86_64)
-  pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-linux_x86_64.whl
+  pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-linux_x86_64.whl
   # macOS (Apple Silicon / arm64)
-  pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-macosx_11_0_arm64.whl
+  pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-macosx_11_0_arm64.whl
 
   python3 examples/python/ping.py
   ```

@@ -57,7 +57,7 @@ target_link_libraries(crux_core
 if (MSVC)
     target_compile_options(crux_core PRIVATE /W4)
 else ()
-    target_compile_options(crux_core PRIVATE -Wall -Wextra -Wpedantic -ffunction-sections -fdata-sections)
+    target_compile_options(crux_core PRIVATE -Wall -Wextra -Wpedantic -ffunction-sections -fdata-sections -fstack-protector-strong)
 endif ()
 
 add_library(crux SHARED
@@ -71,9 +71,9 @@ target_include_directories(crux
 )
 target_link_libraries(crux PRIVATE crux_core)
 if (NOT MSVC)
-    target_compile_options(crux PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections)
+    target_compile_options(crux PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -fstack-protector-strong)
     if (UNIX AND NOT APPLE)
-        target_link_options(crux PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/crux.map)
+        target_link_options(crux PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/crux.map -Wl,-z,relro,-z,now -Wl,-z,noexecstack)
     elseif (APPLE)
         target_link_options(crux PRIVATE -Wl,-exported_symbol,_crux_* -Wl,-dead_strip)
     endif ()

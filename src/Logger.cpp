@@ -6,8 +6,12 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <fcntl.h>
 #include <mutex>
+#include <optional>
 #include <string_view>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 #include <spdlog/async_logger.h>
@@ -64,10 +68,12 @@ std::string now_timestamp() {
 
 struct Logger::Impl {
     mutable std::mutex mutex;
+    std::mutex listener_mu;
     std::size_t max_entries = 4096;
     std::atomic<LogLevel> min_level{LogLevel::Info};
     std::deque<LogEntry> entries;
     LogListener listener;
+    std::atomic<bool> has_listener{false};
     std::atomic<std::uint64_t> revision{0};
 
     std::shared_ptr<spdlog::details::thread_pool> thread_pool;
@@ -121,19 +127,37 @@ bool Logger::set_log_file(const std::string& path,
         return true;
     }
 
+    // Reject symlinks / non-regular files and enforce 0600 permissions before spdlog opens the file.
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st{};
+    const bool valid_file = (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && ::fchmod(fd, 0600) == 0);
+    ::close(fd);
+    if (!valid_file) {
+        return false;
+    }
+
     try {
         if (!impl_->thread_pool) {
             impl_->thread_pool = std::make_shared<spdlog::details::thread_pool>(8192, 1);
         }
+        spdlog::file_event_handlers handlers;
+        handlers.after_open = [](const spdlog::filename_t&, std::FILE* fp) {
+            if (fp) {
+                (void)::fchmod(::fileno(fp), 0600);
+            }
+        };
         auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
-            path, max_file_bytes, max_files);
+            path, max_file_bytes, max_files, /*rotate_on_open=*/false, handlers);
         sink->set_pattern("[%H:%M:%S.%e] [%l] %v");
 
         impl_->file_logger = std::make_shared<spdlog::async_logger>(
             "crux_file",
             std::move(sink),
             impl_->thread_pool,
-            spdlog::async_overflow_policy::block);
+            spdlog::async_overflow_policy::overrun_oldest);
         impl_->file_logger->set_level(to_spdlog_level(impl_->min_level.load(std::memory_order_acquire)));
         impl_->file_logger->flush_on(spdlog::level::err);
         return true;
@@ -144,7 +168,10 @@ bool Logger::set_log_file(const std::string& path,
 }
 
 void Logger::set_listener(LogListener listener) {
-    std::lock_guard lock(impl_->mutex);
+    // Synchronize with in-flight listener callbacks so set_listener(nullptr) never returns
+    // while another thread is still invoking the previous callback.
+    std::lock_guard lock(impl_->listener_mu);
+    impl_->has_listener.store(static_cast<bool>(listener), std::memory_order_release);
     impl_->listener = std::move(listener);
 }
 
@@ -159,8 +186,9 @@ void Logger::log(LogLevel level, std::string_view source, std::string_view messa
     entry.source = detail::sanitize_text(source, /*newline_to_space=*/true, /*keep_tab=*/false);
     entry.message = detail::sanitize_text(message, /*newline_to_space=*/true, /*keep_tab=*/false);
 
-    LogListener listener_copy;
+    const bool need_listener = impl_->has_listener.load(std::memory_order_acquire);
     std::shared_ptr<spdlog::async_logger> file_logger_copy;
+    std::optional<LogEntry> external_copy;
 
     {
         std::lock_guard lock(impl_->mutex);
@@ -168,26 +196,26 @@ void Logger::log(LogLevel level, std::string_view source, std::string_view messa
             return;
         }
 
-        listener_copy = impl_->listener;
         file_logger_copy = impl_->file_logger;
-
-        if (file_logger_copy) {
-            file_logger_copy->log(to_spdlog_level(level), "[{}] {}", entry.source, entry.message);
+        if (file_logger_copy || need_listener) {
+            external_copy = entry;
         }
-
-        if (!listener_copy) {
-            impl_->entries.push_back(std::move(entry));
-        } else {
-            impl_->entries.push_back(entry);
-        }
+        impl_->entries.push_back(std::move(entry));
         if (impl_->entries.size() > impl_->max_entries) {
             impl_->entries.pop_front();
         }
         impl_->revision.fetch_add(1, std::memory_order_relaxed);
     }
 
-    if (listener_copy) {
-        listener_copy(entry);
+    if (file_logger_copy && external_copy) {
+        file_logger_copy->log(to_spdlog_level(level), "[{}] {}", external_copy->source, external_copy->message);
+    }
+
+    if (need_listener && external_copy) {
+        std::lock_guard lock(impl_->listener_mu);
+        if (impl_->listener) {
+            impl_->listener(*external_copy);
+        }
     }
 }
 
