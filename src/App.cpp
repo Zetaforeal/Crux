@@ -12,11 +12,12 @@ namespace crux {
 
 namespace {
 
-std::string join_path(const std::vector<std::string>& path) {
+std::string join_segments(const std::vector<PatternSegment>& segments) {
     std::string out;
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        if (i > 0) out.push_back(' ');
-        out += path[i];
+    for (const auto& seg : segments) {
+        if (seg.is_argument()) break;
+        if (!out.empty()) out.push_back(' ');
+        out += seg.literal;
     }
     return out;
 }
@@ -67,7 +68,7 @@ void App::print_error(const std::string& line) const {
 }
 
 void App::register_bound(const ExternalCommand& cmd) {
-    const std::string source = join_path(cmd.path);
+    const std::string source = join_segments(cmd.segments);
     OutputSink sink{
         .on_stdout = [this](const std::string& line) {
             print(line);
@@ -85,13 +86,15 @@ App& App::bind(std::vector<std::string> path,
                std::string description,
                bool allow_args,
                bool end_of_options) {
-    ExternalCommand cmd{
-        std::move(path),
-        std::move(exec_argv),
-        std::move(description),
-        allow_args,
-        end_of_options,
-    };
+    ExternalCommand cmd;
+    cmd.segments.reserve(path.size());
+    for (auto& word : path) {
+        cmd.segments.push_back(PatternSegment{std::move(word), std::nullopt});
+    }
+    cmd.exec_argv = std::move(exec_argv);
+    cmd.description = std::move(description);
+    cmd.allow_args = allow_args;
+    cmd.end_of_options = end_of_options;
     register_bound(cmd);
     return *this;
 }

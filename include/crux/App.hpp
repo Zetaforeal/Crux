@@ -17,6 +17,11 @@ class App {
 public:
     explicit App(std::string name);
 
+    App(const App&) = delete;
+    App& operator=(const App&) = delete;
+    App(App&&) = delete;
+    App& operator=(App&&) = delete;
+
     App& set_log_file(const std::string& path);
     App& set_console_sink(ConsoleSink sink);
 
