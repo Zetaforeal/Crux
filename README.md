@@ -11,9 +11,6 @@
 
 **English** | [简体中文](README_CN.md)
 
-<!-- Uncomment after adding a screenshot or recording (e.g. via vhs / asciinema):
-<img src="docs/demo.gif" alt="Crux Demo" width="760" />
--->
 
 </div>
 

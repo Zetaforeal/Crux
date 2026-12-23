@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (Release)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCRUX_BUILD_EXAMPLES=ON
+
+      - name: Build all targets
+        run: cmake --build build --parallel
+
+      - name: Verify C ABI exported symbols
+        run: |
+          leaked=$(nm -D --defined-only build/libcrux.so | awk '$2 == "T" && $3 !~ /^crux_/ { print $3 }')
+          if [ -n "$leaked" ]; then
+            echo "Unexpected exported symbols in libcrux.so:"
+            echo "$leaked"
+            exit 1
+          fi
+
+      - name: Run C++ example smoke test
+        run: |
+          printf 'help\nping\nping --count 2 --interval 0.01 --content "hello cpp"\nquit\n' \
+            | ./build/example_ping_cpp
+
+      - name: Run C11 example smoke test
+        run: |
+          printf 'help\nping\nping --count 2 --interval 0.01 --content "hello c11"\nquit\n' \
+            | ./build/example_ping_c
+
+      - name: Run Python binding & example smoke test
+        run: |
+          python3 -m py_compile bindings/python/crux.py examples/python/ping.py
+          printf 'help\nping\nping --count 2 --interval 0.01 --content "hello py"\nquit\n' \
+            | CRUX_LIB="$PWD/build/libcrux.so" python3 examples/python/ping.py
+
+      - name: Configure & run ASan/UBSan smoke test
+        run: |
+          cmake -B build-asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCRUX_BUILD_EXAMPLES=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan --target example_ping_cpp --parallel
+          printf 'help\nping\nping --count 2 --content "asan ok"\nping --unknown 1\nquit\n' \
+            | ./build-asan/example_ping_cpp

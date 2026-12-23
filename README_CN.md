@@ -11,9 +11,7 @@
 
 [English](README.md) | **简体中文**
 
-<!-- 添加截图或终端录屏（如使用 vhs / asciinema）后取消注释：
-<img src="docs/demo.gif" alt="Crux Demo" width="760" />
--->
+
 
 </div>
 
