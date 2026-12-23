@@ -24,11 +24,13 @@ FetchContent_MakeAvailable(spdlog ftxui)
 
 add_library(crux_core
     src/App.cpp
+    src/Ascii_Art.cpp
     src/Command_Tree.cpp
     src/Logger.cpp
     src/Process_Runner.cpp
     src/Registry.cpp
     src/Tui.cpp
+    src/Ui_Plugin.cpp
 )
 
 target_include_directories(crux_core
@@ -39,11 +41,11 @@ target_include_directories(crux_core
 target_link_libraries(crux_core
     PUBLIC
         Threads::Threads
+        ftxui::dom
+        ftxui::component
     PRIVATE
         spdlog::spdlog
         ftxui::screen
-        ftxui::dom
-        ftxui::component
 )
 
 if (MSVC)

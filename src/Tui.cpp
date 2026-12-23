@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -13,6 +14,7 @@
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/terminal.hpp>
 
 #include "Text_Sanitize.hpp"
 
@@ -21,7 +23,11 @@ namespace crux {
 namespace {
 
 constexpr std::size_t kMaxConsoleLines = 2000;
+constexpr std::size_t kMaxConsoleLineBytes = 8 * 1024;
+constexpr std::size_t kMaxInputBytes = 16 * 1024;
+constexpr std::size_t kMaxCommandQueue = 64;
 constexpr std::size_t kMaxVisibleSuggestions = 6;
+constexpr std::size_t kScrollStep = 5;
 
 enum class LineKind {
     Command,
@@ -39,6 +45,7 @@ bool is_utf8_cont(char c) noexcept {
 }
 
 std::size_t utf8_prev(const std::string& s, std::size_t pos) noexcept {
+    pos = std::min(pos, s.size());
     if (pos == 0) return 0;
     --pos;
     while (pos > 0 && is_utf8_cont(s[pos])) {
@@ -69,18 +76,6 @@ ftxui::Decorator style_for_highlight(HighlightKind kind) {
     return color(Color::Default);
 }
 
-ftxui::Color color_for_level(LogLevel level) {
-    using namespace ftxui;
-    switch (level) {
-        case LogLevel::Debug: return Color::GrayDark;
-        case LogLevel::Info:  return Color::CyanLight;
-        case LogLevel::Warn:  return Color::YellowLight;
-        case LogLevel::Error: return Color::RedLight;
-    }
-    return Color::White;
-}
-
-// Render the input line with syntax-highlight spans and an inverted block cursor.
 ftxui::Element render_highlighted_input(const std::string& input,
                                         std::size_t cursor,
                                         const std::vector<HighlightSpan>& spans) {
@@ -93,14 +88,13 @@ ftxui::Element render_highlighted_input(const std::string& input,
         });
     }
 
-    // Build per-byte highlight lookup (input length is small).
-    std::vector<HighlightKind> char_kind(input.size(), HighlightKind::Literal);
-    std::vector<bool> has_span(input.size(), false);
+    cursor = std::min(cursor, input.size());
+
+    std::vector<std::optional<HighlightKind>> char_kind(input.size());
     for (const auto& sp : spans) {
         const std::size_t end = std::min(sp.end, input.size());
         for (std::size_t i = sp.start; i < end; ++i) {
             char_kind[i] = sp.kind;
-            has_span[i] = true;
         }
     }
 
@@ -108,28 +102,23 @@ ftxui::Element render_highlighted_input(const std::string& input,
     std::size_t i = 0;
     while (i < input.size()) {
         const std::size_t next = utf8_next(input, i);
-        const bool at_cursor = (i == cursor);
-        if (at_cursor) {
+        if (i == cursor) {
             Element ch = text(input.substr(i, next - i)) | inverted;
-            if (has_span[i]) ch = ch | style_for_highlight(char_kind[i]);
+            if (char_kind[i]) ch = ch | style_for_highlight(*char_kind[i]);
             elems.push_back(std::move(ch));
             i = next;
             continue;
         }
 
-        // Merge consecutive non-cursor bytes with the same highlight style.
-        const bool styled = has_span[i];
-        const HighlightKind kind = char_kind[i];
+        const auto kind = char_kind[i];
         std::size_t run_end = next;
-        while (run_end < input.size() && run_end != cursor &&
-               has_span[run_end] == styled &&
-               (!styled || char_kind[run_end] == kind)) {
+        while (run_end < input.size() && run_end != cursor && char_kind[run_end] == kind) {
             run_end = utf8_next(input, run_end);
         }
 
         Element chunk = text(input.substr(i, run_end - i));
-        if (styled) {
-            chunk = chunk | style_for_highlight(kind);
+        if (kind) {
+            chunk = chunk | style_for_highlight(*kind);
         }
         elems.push_back(std::move(chunk));
         i = run_end;
@@ -142,6 +131,96 @@ ftxui::Element render_highlighted_input(const std::string& input,
     return hbox(std::move(elems));
 }
 
+ftxui::Element render_suggestions_popup(const std::vector<Suggestion>& active_list,
+                                        const CompletionSession& completion) {
+    using namespace ftxui;
+
+    const std::size_t count = std::min(active_list.size(), kMaxVisibleSuggestions);
+    std::size_t window_start = 0;
+    if (completion.is_active() && completion.active_index() >= count) {
+        window_start = completion.active_index() - count + 1;
+    }
+
+    Elements sug_elems;
+    sug_elems.reserve(count);
+    std::size_t max_w = 0;
+    for (std::size_t i = window_start; i < window_start + count; ++i) {
+        max_w = std::max(max_w, active_list[i].text.size());
+    }
+
+    for (std::size_t i = window_start; i < window_start + count; ++i) {
+        const auto& s = active_list[i];
+        const bool selected = completion.is_active() && (i == completion.active_index());
+        std::string pad(max_w - s.text.size() + 2, ' ');
+
+        Element row = hbox({
+            text(selected ? " ▸ " : "   "),
+            text(s.text) | (s.insertable ? bold : dim),
+            text(pad),
+            text(s.description) | color(selected ? Color::Black : Color::GrayDark),
+        });
+        if (selected) {
+            row = row | bgcolor(Color::CyanLight) | color(Color::Black);
+        } else {
+            row = row | color(s.insertable ? Color::White : Color::GrayDark);
+        }
+        sug_elems.push_back(std::move(row));
+    }
+
+    return vbox(std::move(sug_elems)) | borderRounded | color(Color::GrayDark);
+}
+
+bool handle_edit_event(const ftxui::Event& event, std::string& input, std::size_t& cursor) {
+    using namespace ftxui;
+    cursor = std::min(cursor, input.size());
+
+    if (event == Event::Backspace) {
+        if (cursor > 0) {
+            const std::size_t prev = utf8_prev(input, cursor);
+            input.erase(prev, cursor - prev);
+            cursor = prev;
+        }
+        return true;
+    }
+    if (event == Event::Delete) {
+        if (cursor < input.size()) {
+            const std::size_t next = utf8_next(input, cursor);
+            input.erase(cursor, next - cursor);
+        }
+        return true;
+    }
+    if (event == Event::ArrowLeft) {
+        cursor = utf8_prev(input, cursor);
+        return true;
+    }
+    if (event == Event::ArrowRight) {
+        cursor = utf8_next(input, cursor);
+        return true;
+    }
+    if (event == Event::Home) {
+        cursor = 0;
+        return true;
+    }
+    if (event == Event::End) {
+        cursor = input.size();
+        return true;
+    }
+    if (event == Event::Special("\x15")) {
+        input.clear();
+        cursor = 0;
+        return true;
+    }
+    if (event.is_character()) {
+        const std::string& ch = event.character();
+        if (input.size() + ch.size() <= kMaxInputBytes) {
+            input.insert(cursor, ch);
+            cursor += ch.size();
+        }
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 int run_tui(const TuiHooks& hooks) {
@@ -151,22 +230,51 @@ int run_tui(const TuiHooks& hooks) {
         return 1;
     }
 
-    auto screen = ScreenInteractive::Fullscreen();
+    if (hooks.plugins) {
+        for (auto& plugin : *hooks.plugins) {
+            if (plugin) {
+                plugin->on_attach(hooks.app_name);
+            }
+        }
+    }
 
-    // Shared UI state protected by mutex (updated by worker / logger threads).
+    auto screen = ScreenInteractive::Fullscreen();
+    screen.TrackMouse(false);
+
+    std::atomic<bool> redraw_pending{false};
+    auto request_redraw = [&] {
+        if (!redraw_pending.exchange(true, std::memory_order_acq_rel)) {
+            screen.PostEvent(Event::Custom);
+        }
+    };
+
     std::mutex state_mu;
     std::deque<ConsoleLine> console_lines;
-    std::size_t scroll_offset = 0; // 0 = pinned to bottom
+    std::size_t scroll_offset = 0;
 
-    // UI-thread-only input state.
     std::string input;
     std::size_t cursor = 0;
     CompletionSession completion;
-    bool show_logs = false;
     std::atomic<bool> cmd_running{false};
+
+    std::string cached_input;
+    std::size_t cached_cursor = std::string::npos;
+    ParseResult cached_analysis;
+
+    auto get_analysis = [&]() -> const ParseResult& {
+        if (input != cached_input || cursor != cached_cursor) {
+            cached_input = input;
+            cached_cursor = cursor;
+            cached_analysis = hooks.tree->analyze(input, cursor);
+        }
+        return cached_analysis;
+    };
 
     auto push_console = [&](const std::string& line, LineKind kind) {
         std::string safe = detail::sanitize_text(line, false, true);
+        if (safe.size() > kMaxConsoleLineBytes) {
+            safe.resize(kMaxConsoleLineBytes);
+        }
         {
             std::lock_guard lock(state_mu);
             console_lines.push_back(ConsoleLine{std::move(safe), kind});
@@ -174,10 +282,10 @@ int run_tui(const TuiHooks& hooks) {
                 console_lines.pop_front();
             }
             if (scroll_offset > 0) {
-                ++scroll_offset;
+                scroll_offset = std::min(scroll_offset + 1, console_lines.size());
             }
         }
-        screen.PostEvent(Event::Custom);
+        request_redraw();
     };
 
     if (hooks.set_console_sink) {
@@ -187,10 +295,9 @@ int run_tui(const TuiHooks& hooks) {
     }
 
     hooks.logger->set_listener([&](const LogEntry&) {
-        screen.PostEvent(Event::Custom);
+        request_redraw();
     });
 
-    // Dedicated single command worker thread so external commands never freeze the TUI.
     std::mutex queue_mu;
     std::condition_variable queue_cv;
     std::deque<std::string> cmd_queue;
@@ -202,38 +309,68 @@ int run_tui(const TuiHooks& hooks) {
             {
                 std::unique_lock lock(queue_mu);
                 queue_cv.wait(lock, [&] { return worker_stop || !cmd_queue.empty(); });
-                if (worker_stop && cmd_queue.empty()) {
+                if (worker_stop) {
                     break;
                 }
                 cmd = std::move(cmd_queue.front());
                 cmd_queue.pop_front();
             }
 
-            cmd_running.store(true);
-            screen.PostEvent(Event::Custom);
+            cmd_running.store(true, std::memory_order_relaxed);
+            request_redraw();
 
             const bool keep_running = hooks.on_execute(cmd);
 
-            cmd_running.store(false);
+            cmd_running.store(false, std::memory_order_relaxed);
             if (!keep_running) {
                 screen.Exit();
                 break;
             }
-            screen.PostEvent(Event::Custom);
+            request_redraw();
         }
     });
 
-    auto component = Renderer([&] {
-        const ParseResult analysis = hooks.tree->analyze(input, cursor);
+    // RAII teardown guarantees listener reset & worker join on any exit path.
+    struct TuiCleanup {
+        Logger* logger;
+        std::mutex& queue_mu;
+        std::condition_variable& queue_cv;
+        std::deque<std::string>& cmd_queue;
+        bool& worker_stop;
+        std::thread& worker;
 
-        // 1. Main scrollable console output pane
+        ~TuiCleanup() {
+            logger->set_listener(nullptr);
+            {
+                std::lock_guard lock(queue_mu);
+                worker_stop = true;
+                cmd_queue.clear();
+            }
+            queue_cv.notify_one();
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    } cleanup{hooks.logger, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
+
+    auto component = Renderer([&] {
+        redraw_pending.store(false, std::memory_order_release);
+
+        const ParseResult& analysis = get_analysis();
+        const Dimensions term_dim = Terminal::Size();
+        const std::size_t visible_cap =
+            static_cast<std::size_t>(std::max(term_dim.dimy, 24)) + 4;
+
+        bool has_output = false;
         Elements out_elems;
         {
             std::lock_guard lock(state_mu);
+            has_output = !console_lines.empty();
             const std::size_t total = console_lines.size();
             const std::size_t clamped_offset = std::min(scroll_offset, total);
             const std::size_t end_idx = total - clamped_offset;
-            const std::size_t start_idx = (end_idx > 200) ? (end_idx - 200) : 0;
+            const std::size_t start_idx = (end_idx > visible_cap) ? (end_idx - visible_cap) : 0;
+            out_elems.reserve(end_idx - start_idx);
             for (std::size_t idx = start_idx; idx < end_idx; ++idx) {
                 const auto& item = console_lines[idx];
                 if (item.kind == LineKind::Command) {
@@ -248,78 +385,58 @@ int run_tui(const TuiHooks& hooks) {
                 }
             }
         }
-        Element console_pane = vbox({
-            filler(),
-            vbox(std::move(out_elems)),
-        }) | yframe | flex;
 
-        // 2. Optional collapsible Logs drawer (F2)
+        const UiViewState view_state{
+            .app_name = hooks.app_name,
+            .has_output = has_output,
+            .cmd_running = cmd_running.load(std::memory_order_relaxed),
+            .term_width = term_dim.dimx,
+            .term_height = term_dim.dimy,
+            .logger = hooks.logger,
+        };
+
+        auto collect_slot = [&](UiSlot slot) {
+            Elements list;
+            if (!hooks.plugins) return list;
+            for (auto& plugin : *hooks.plugins) {
+                if (!plugin) continue;
+                if (Element el = plugin->render(slot, view_state)) {
+                    list.push_back(std::move(el));
+                }
+            }
+            return list;
+        };
+
         Elements body;
-        body.push_back(std::move(console_pane));
 
-        if (show_logs) {
-            auto entries = hooks.logger->snapshot();
-            Elements log_elems;
-            const std::size_t start_idx = (entries.size() > 8) ? (entries.size() - 8) : 0;
-            for (std::size_t i = start_idx; i < entries.size(); ++i) {
-                const auto& e = entries[i];
-                log_elems.push_back(hbox({
-                    text(" [" + e.timestamp + "] ") | color(Color::GrayDark),
-                    text("[" + std::string(log_level_name(e.level)) + "] ") | color(color_for_level(e.level)) | bold,
-                    text("[" + e.source + "] ") | color(Color::White),
-                    text(e.message) | color(Color::GrayLight),
-                }));
-            }
-            if (log_elems.empty()) {
-                log_elems.push_back(text(" (no log entries)") | color(Color::GrayDark));
-            }
-            Element log_box = window(
-                text(" Logs ") | color(Color::CyanLight) | bold,
-                vbox(std::move(log_elems)) | size(HEIGHT, LESS_THAN, 9)
-            ) | color(Color::GrayDark);
-            body.push_back(std::move(log_box));
+        if (Elements corners = collect_slot(UiSlot::Corner); !corners.empty()) {
+            body.push_back(hbox(std::move(corners)));
         }
 
-        // 4. Floating autocomplete popup (above input bar)
+        bool rendered_hero = false;
+        if (!has_output) {
+            if (Elements heroes = collect_slot(UiSlot::Hero); !heroes.empty()) {
+                body.push_back(vbox(std::move(heroes)) | center | flex);
+                rendered_hero = true;
+            }
+        }
+        if (!rendered_hero) {
+            body.push_back(vbox({
+                filler(),
+                vbox(std::move(out_elems)),
+            }) | yframe | flex);
+        }
+
+        for (auto& drawer : collect_slot(UiSlot::Drawer)) {
+            body.push_back(std::move(drawer));
+        }
+
         const std::vector<Suggestion>& active_list =
             completion.is_active() ? completion.candidates() : analysis.suggestions;
-
         if (!input.empty() && !active_list.empty()) {
-            const std::size_t count = std::min(active_list.size(), kMaxVisibleSuggestions);
-            std::size_t window_start = 0;
-            if (completion.is_active() && completion.active_index() >= count) {
-                window_start = completion.active_index() - count + 1;
-            }
-
-            Elements sug_elems;
-            std::size_t max_w = 0;
-            for (std::size_t i = window_start; i < window_start + count; ++i) {
-                max_w = std::max(max_w, active_list[i].text.size());
-            }
-
-            for (std::size_t i = window_start; i < window_start + count; ++i) {
-                const auto& s = active_list[i];
-                const bool selected = completion.is_active() && (i == completion.active_index());
-                std::string pad(max_w - s.text.size() + 2, ' ');
-
-                Element row = hbox({
-                    text(selected ? " ▸ " : "   "),
-                    text(s.text) | (s.insertable ? bold : dim),
-                    text(pad),
-                    text(s.description) | color(selected ? Color::Black : Color::GrayDark),
-                });
-                if (selected) {
-                    row = row | bgcolor(Color::CyanLight) | color(Color::Black);
-                } else {
-                    row = row | color(s.insertable ? Color::White : Color::GrayDark);
-                }
-                sug_elems.push_back(std::move(row));
-            }
-
-            body.push_back(vbox(std::move(sug_elems)) | borderRounded | color(Color::GrayDark));
+            body.push_back(render_suggestions_popup(active_list, completion));
         }
 
-        // 5. Inline syntax error hint (when non-empty and invalid)
         if (!input.empty() && !analysis.ok && !analysis.error_message.empty()) {
             body.push_back(hbox({
                 text("  ✗ ") | color(Color::RedLight) | bold,
@@ -327,8 +444,7 @@ int run_tui(const TuiHooks& hooks) {
             }));
         }
 
-    // 5. Bottom rounded command input bar with live syntax highlighting
-        Element prompt_elem = cmd_running.load()
+        Element prompt_elem = view_state.cmd_running
                                   ? (text(" … ") | color(Color::YellowLight) | bold)
                                   : (text(" ❯ ") | color(Color::CyanLight) | bold);
         Element input_bar = hbox({
@@ -341,18 +457,21 @@ int run_tui(const TuiHooks& hooks) {
     });
 
     auto handler = CatchEvent(component, [&](Event event) {
-        if (event == Event::F2) {
-            show_logs = !show_logs;
-            return true;
+        if (hooks.plugins) {
+            for (auto& plugin : *hooks.plugins) {
+                if (plugin && plugin->on_event(event)) {
+                    return true;
+                }
+            }
         }
         if (event == Event::PageUp) {
             std::lock_guard lock(state_mu);
-            scroll_offset = std::min(scroll_offset + 5, console_lines.size());
+            scroll_offset = std::min(scroll_offset + kScrollStep, console_lines.size());
             return true;
         }
         if (event == Event::PageDown) {
             std::lock_guard lock(state_mu);
-            scroll_offset = (scroll_offset > 5) ? (scroll_offset - 5) : 0;
+            scroll_offset = (scroll_offset > kScrollStep) ? (scroll_offset - kScrollStep) : 0;
             return true;
         }
         if (event == Event::Tab) {
@@ -373,81 +492,31 @@ int run_tui(const TuiHooks& hooks) {
                 scroll_offset = 0;
             }
             if (!cmd.empty()) {
-                push_console(cmd, LineKind::Command);
+                bool accepted = false;
                 {
                     std::lock_guard lock(queue_mu);
-                    cmd_queue.push_back(std::move(cmd));
+                    if (cmd_queue.size() < kMaxCommandQueue) {
+                        cmd_queue.push_back(cmd);
+                        accepted = true;
+                    }
                 }
-                queue_cv.notify_one();
+                if (accepted) {
+                    push_console(cmd, LineKind::Command);
+                    queue_cv.notify_one();
+                } else {
+                    push_console("Command queue full; please wait.", LineKind::Error);
+                }
             }
             return true;
         }
-        if (event == Event::Backspace) {
+        if (handle_edit_event(event, input, cursor)) {
             completion.reset();
-            if (cursor > 0) {
-                const std::size_t prev = utf8_prev(input, cursor);
-                input.erase(prev, cursor - prev);
-                cursor = prev;
-            }
-            return true;
-        }
-        if (event == Event::Delete) {
-            completion.reset();
-            if (cursor < input.size()) {
-                const std::size_t next = utf8_next(input, cursor);
-                input.erase(cursor, next - cursor);
-            }
-            return true;
-        }
-        if (event == Event::ArrowLeft) {
-            completion.reset();
-            cursor = utf8_prev(input, cursor);
-            return true;
-        }
-        if (event == Event::ArrowRight) {
-            completion.reset();
-            cursor = utf8_next(input, cursor);
-            return true;
-        }
-        if (event == Event::Home) {
-            completion.reset();
-            cursor = 0;
-            return true;
-        }
-        if (event == Event::End) {
-            completion.reset();
-            cursor = input.size();
-            return true;
-        }
-        if (event == Event::Special("\x15")) { // Ctrl+U: clear line
-            completion.reset();
-            input.clear();
-            cursor = 0;
-            return true;
-        }
-        if (event.is_character()) {
-            completion.reset();
-            const std::string& ch = event.character();
-            input.insert(cursor, ch);
-            cursor += ch.size();
             return true;
         }
         return false;
     });
 
     screen.Loop(handler);
-
-    // Clean shutdown of logger listener & command worker thread.
-    hooks.logger->set_listener(nullptr);
-    {
-        std::lock_guard lock(queue_mu);
-        worker_stop = true;
-    }
-    queue_cv.notify_one();
-    if (worker.joinable()) {
-        worker.join();
-    }
-
     return 0;
 }
 

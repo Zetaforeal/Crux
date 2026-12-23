@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -49,6 +50,8 @@ public:
     void error(const std::string& source, const std::string& message);
 
     std::vector<LogEntry> snapshot() const;
+    std::vector<LogEntry> snapshot_tail(std::size_t max_count) const;
+    std::uint64_t revision() const noexcept;
     void clear();
     void flush();
 

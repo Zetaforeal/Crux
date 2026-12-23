@@ -1,11 +1,14 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "crux/Command_Tree.hpp"
 #include "crux/Logger.hpp"
+#include "crux/Ui_Plugin.hpp"
 
 namespace crux {
 
@@ -34,6 +37,8 @@ public:
     App& bind_native(CommandBuilder builder);
 
     App& load_manifest(const std::string& file_path);
+    App& add_plugin(std::unique_ptr<UiPlugin> plugin);
+    App& clear_plugins();
 
     void print(const std::string& line) const;
     void print_error(const std::string& line) const;
@@ -51,7 +56,8 @@ private:
     Logger logger_;
     Command_Tree tree_;
     ConsoleSink console_sink_;
-    bool running_ = false;
+    std::vector<std::unique_ptr<UiPlugin>> plugins_;
+    std::atomic<bool> running_{false};
 };
 
 } // namespace crux

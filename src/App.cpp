@@ -41,6 +41,8 @@ App::App(std::string name)
           }
       }) {
     register_builtins();
+    plugins_.push_back(make_banner_plugin());
+    plugins_.push_back(make_log_drawer_plugin());
 }
 
 App& App::set_log_file(const std::string& path) {
@@ -113,6 +115,18 @@ App& App::load_manifest(const std::string& file_path) {
     return *this;
 }
 
+App& App::add_plugin(std::unique_ptr<UiPlugin> plugin) {
+    if (plugin) {
+        plugins_.push_back(std::move(plugin));
+    }
+    return *this;
+}
+
+App& App::clear_plugins() {
+    plugins_.clear();
+    return *this;
+}
+
 void App::register_builtins() {
     tree_.add(literal("help")
         .protect()
@@ -174,12 +188,12 @@ void App::register_builtins() {
         .protect()
         .desc("Exit application")
         .executes([this](const CommandContext&) {
-            running_ = false;
+            running_.store(false, std::memory_order_relaxed);
         }));
 }
 
 int App::run() {
-    running_ = true;
+    running_.store(true, std::memory_order_relaxed);
     logger_.info(name_, "Application started");
 
     auto execute_line = [this](const std::string& line) -> bool {
@@ -195,40 +209,46 @@ int App::run() {
             print_error(std::string("Command failed: ") + ex.what());
             logger_.error(name_, std::string("Unhandled exception: ") + ex.what());
         }
-        return running_;
+        return running_.load(std::memory_order_relaxed);
     };
 
+    int rc = 0;
     if (::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO)) {
+        ConsoleSink saved_sink = console_sink_;
+        struct SinkGuard {
+            App* app;
+            ConsoleSink prev;
+            ~SinkGuard() { app->set_console_sink(std::move(prev)); }
+        } guard{this, std::move(saved_sink)};
+
         TuiHooks hooks{
             .app_name = name_,
             .tree = &tree_,
             .logger = &logger_,
+            .plugins = &plugins_,
             .on_execute = execute_line,
             .set_console_sink = [this](ConsoleSink sink) { set_console_sink(std::move(sink)); },
         };
-        const int rc = run_tui(hooks);
-        logger_.info(name_, "Application exiting");
-        logger_.flush();
-        return rc;
-    }
+        rc = run_tui(hooks);
+    } else {
+        print(name_ + " ready. Type 'help' for available commands.");
 
-    print(name_ + " ready. Type 'help' for available commands.");
-
-    std::string line;
-    while (running_) {
-        std::cout << name_ << "> " << std::flush;
-        if (!std::getline(std::cin, line)) {
-            break;
+        std::string line;
+        while (running_.load(std::memory_order_relaxed)) {
+            std::cout << name_ << "> " << std::flush;
+            if (!std::getline(std::cin, line)) {
+                break;
+            }
+            if (line.empty()) {
+                continue;
+            }
+            execute_line(line);
         }
-        if (line.empty()) {
-            continue;
-        }
-        execute_line(line);
     }
 
     logger_.info(name_, "Application exiting");
     logger_.flush();
-    return 0;
+    return rc;
 }
 
 } // namespace crux

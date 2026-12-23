@@ -1,5 +1,6 @@
 #include "crux/Logger.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -52,6 +53,7 @@ struct Logger::Impl {
     LogLevel min_level = LogLevel::Info;
     std::deque<LogEntry> entries;
     LogListener listener;
+    std::atomic<std::uint64_t> revision{0};
 
     std::shared_ptr<spdlog::details::thread_pool> thread_pool;
     std::shared_ptr<spdlog::async_logger> file_logger;
@@ -152,6 +154,7 @@ void Logger::log(LogLevel level, const std::string& source, const std::string& m
         if (impl_->entries.size() > impl_->max_entries) {
             impl_->entries.pop_front();
         }
+        impl_->revision.fetch_add(1, std::memory_order_relaxed);
 
         listener_copy = impl_->listener;
         file_logger_copy = impl_->file_logger;
@@ -187,9 +190,21 @@ std::vector<LogEntry> Logger::snapshot() const {
     return {impl_->entries.begin(), impl_->entries.end()};
 }
 
+std::vector<LogEntry> Logger::snapshot_tail(std::size_t max_count) const {
+    std::lock_guard lock(impl_->mutex);
+    const std::size_t total = impl_->entries.size();
+    const std::size_t start = (total > max_count) ? (total - max_count) : 0;
+    return {impl_->entries.begin() + static_cast<std::ptrdiff_t>(start), impl_->entries.end()};
+}
+
+std::uint64_t Logger::revision() const noexcept {
+    return impl_->revision.load(std::memory_order_relaxed);
+}
+
 void Logger::clear() {
     std::lock_guard lock(impl_->mutex);
     impl_->entries.clear();
+    impl_->revision.fetch_add(1, std::memory_order_relaxed);
 }
 
 void Logger::flush() {
