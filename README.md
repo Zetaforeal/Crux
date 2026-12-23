@@ -1,0 +1,138 @@
+<div align="center">
+
+# Crux
+
+**A modern, high-performance TUI application framework.**
+
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
+![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
+![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
+![License](https://img.shields.io/badge/license-MIT-lightgrey)
+
+**English** | [简体中文](README_CN.md)
+
+<!-- Uncomment after adding a screenshot or recording (e.g. via vhs / asciinema):
+<img src="docs/demo.gif" alt="Crux Demo" width="760" />
+-->
+
+</div>
+
+---
+
+Crux lets you focus on application logic while the framework handles the interactive TUI, command parsing, live autocomplete, history, and unified logging — natively in **C++20**, or from **C11** and **Python** via a clean shared C ABI (`libcrux.so`).
+
+## Features
+
+- **Brigadier-Style Command Tree** — Declarative pattern registration supporting required positional arguments, optional defaults, range constraints, and arbitrary-order named options (`--flag value`).
+- **Live Highlighting & Fuzzy Autocomplete** — Single-pass tokenizer with real-time syntax coloring, precise `^` error pointers, prefix-prioritized fuzzy matching, and `Tab` / `↑` / `↓` candidate cycling.
+- **Fish-Style Command History** — Prefix-aware history navigation with draft preservation, deduplication, `ignorespace`, and atomic `0600` persistence.
+- **Unified Async Logging** — Thread-safe `spdlog` rotating file logger paired with an in-memory ring buffer and an `F2` live log drawer, decoupled from standard console output.
+- **Plugin-Based TUI & 3D ASCII Banner** — Responsive slot-based UI plugins (`Hero`, `Corner`, `Drawer`) with a zero-dependency 3D block banner that automatically adapts to terminal resizes.
+- **Cross-Language C ABI** — Minimal 18-symbol C11 shared library (`libcrux.so`) with zero leaked C++ symbols and a zero-dependency Python `ctypes` binding.
+
+## Quick Start
+
+### Requirements
+
+- CMake >= 3.20
+- C++20 compiler (GCC / Clang)
+- Python 3.8+ *(optional, for Python bindings)*
+
+### Build
+
+```bash
+cmake -B build
+cmake --build build --target crux example_ping_cpp example_ping_c
+```
+
+### Minimal Example (C++20)
+
+```cpp
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <thread>
+
+#include "crux/App.hpp"
+
+int main() {
+    crux::App app("Ping");
+    app.set_log_file("ping_cpp.log");
+
+    app.command(
+        "ping [--content: string=pong] [--count: int(1..1000)=1] [--interval: double(0..60)=0.0]",
+        "Send pings with optional named parameters",
+        [&](const crux::CommandContext& ctx) {
+            const std::string& content = ctx.get_string("content");
+            const std::int64_t count = ctx.get_int("count");
+            const double interval_sec = ctx.get_double("interval");
+
+            for (std::int64_t i = 0; i < count; ++i) {
+                if (i > 0 && interval_sec > 0.0) {
+                    std::this_thread::sleep_for(std::chrono::duration<double>(interval_sec));
+                }
+                app.print("[" + std::to_string(i + 1) + "/" + std::to_string(count) + "] " + content);
+            }
+        });
+
+    return app.run();
+}
+```
+
+### Minimal Example (Python)
+
+```python
+import time
+import crux
+
+with crux.App("PingPy") as app:
+    app.set_log_file("ping_py.log")
+
+    @app.command(
+        "ping [--content: string=pong] [--count: int(1..1000)=1] [--interval: double(0..60)=0.0]",
+        "Send pings with optional named parameters",
+    )
+    def on_ping(ctx: crux.Context) -> None:
+        content = ctx.get_str("content")
+        count = ctx.get_int("count")
+        interval = ctx.get_float("interval")
+
+        for i in range(count):
+            if i > 0 and interval > 0.0:
+                time.sleep(interval)
+            app.print(f"[{i + 1}/{count}] {content}")
+
+    app.run()
+```
+
+> Full runnable C++20, C11, and Python examples are available in [examples/](examples/README.md).
+
+## Pattern Syntax
+
+| Syntax | Meaning | Example |
+| :--- | :--- | :--- |
+| `<name: type>` | Required positional argument | `<count: int(1..100)>` |
+| `[name: type=default]` | Optional positional argument | `[content: string=pong]` |
+| `[--name: type=default]` | Arbitrary-order named option | `[--interval: double(0..60)=0.0]` |
+| `<name: a\|b\|c>` | Enum argument | `<lvl: debug\|info\|warn\|error>` |
+| `<name...>` | Greedy trailing string | `<args...>` |
+
+Supported scalar types: `int`, `double`, `bool`, `string`, `enum`, and greedy `...`.
+
+## Built-in Commands & Keybindings
+
+| Command / Key | Action |
+| :--- | :--- |
+| `help` | Auto-generated usage list of all registered commands |
+| `clear` | Clear console output |
+| `log show` / `log clear` / `log level <lvl>` | Inspect, clear, or filter logs at runtime |
+| `history` / `history clear` | Show or clear command history |
+| `quit` | Exit the application |
+| `Tab` / `Shift+Tab` | Autocomplete and cycle through candidates |
+| `↑` / `↓` | Select completion candidates or browse prefix history |
+| `F2` | Toggle the live log drawer |
+
+
+## License
+
+[MIT](LICENSE)

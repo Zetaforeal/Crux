@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 4.4)
+cmake_minimum_required(VERSION 3.20)
 project(crux LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
