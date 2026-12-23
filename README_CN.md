@@ -114,7 +114,7 @@ include(FetchContent)
 FetchContent_Declare(
     crux
     GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
-    GIT_TAG        v0.3.1
+    GIT_TAG        v0.4.0
     GIT_SHALLOW    TRUE
 )
 set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -128,7 +128,7 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 ### C11（链接动态库 `libcrux.so` / `libcrux.dylib`）
 
-直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.3.1-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
+直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.4.0-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -151,10 +151,10 @@ gcc -std=c11 main.c \
 
 ```bash
 # Linux (x86_64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-linux_x86_64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-linux_x86_64.whl
 
 # macOS (Apple Silicon / arm64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-macosx_11_0_arm64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-macosx_11_0_arm64.whl
 ```
 
 安装完成后直接 `import crux` 即可使用：
@@ -192,6 +192,21 @@ with crux.App("MyApp") as app:
 | `Tab` / `Shift+Tab` | 自动补全并循环切换候选 |
 | `↑` / `↓` | 选择补全候选或按前缀浏览历史命令 |
 | `F2` | 开关实时日志抽屉 |
+
+## 性能与体量
+
+在 Linux x86_64（`-O3 -DNDEBUG` 单核）下实测，可通过 `-DCRUX_BUILD_BENCHMARKS=ON` 一键复现：
+
+| 指标 | 实测结果 |
+| :--- | :--- |
+| 1,000 命令树实时模糊 DP `analyze()` | **~1.0 μs / 次** |
+| 乱序命名选项解析分发 `execute_command()` | **~194 ns / 次**（~515 万次/秒） |
+| 内存日志 `Logger::info()`（含清洗） | **~73 ns / 条**（~1,370 万条/秒） |
+| 安全清洗器 `sanitize_text()` 快路径 | **~2.18 GB/s** |
+| 自包含 Python Wheel（`crux-tui`, Linux x86_64） | **~464 KB**（内嵌 `libcrux.so`，零 Python 依赖） |
+| 运行期峰值内存（`example_ping_cpp` RSS） | **~8.0 MB** |
+
+线程并发模型、C11 ABI 隔离与安全不变量详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 开源协议
 

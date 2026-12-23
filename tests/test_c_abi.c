@@ -1,0 +1,145 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "crux/crux_c.h"
+
+#define CHECK(expr)                                                                  \
+    do {                                                                             \
+        if (!(expr)) {                                                               \
+            fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #expr);        \
+            exit(1);                                                                 \
+        }                                                                            \
+    } while (0)
+
+typedef struct test_state {
+    crux_app_t* app;
+    int called;
+    int destroyed;
+    int64_t last_int;
+    double last_double;
+    bool last_bool;
+    char last_str[64];
+} test_state_t;
+
+static void state_dtor(void* ud) {
+    test_state_t* st = (test_state_t*)ud;
+    st->destroyed++;
+}
+
+static void on_check(const crux_ctx_t* ctx, void* ud) {
+    test_state_t* st = (test_state_t*)ud;
+    st->called++;
+
+    CHECK(crux_ctx_has(ctx, "i"));
+    CHECK(crux_ctx_has(ctx, "d"));
+    CHECK(crux_ctx_has(ctx, "b"));
+    CHECK(crux_ctx_has(ctx, "s"));
+    CHECK(!crux_ctx_has(ctx, "missing"));
+
+    CHECK(crux_ctx_get_int(ctx, "i", &st->last_int));
+    CHECK(crux_ctx_get_double(ctx, "d", &st->last_double));
+    CHECK(crux_ctx_get_bool(ctx, "b", &st->last_bool));
+    const char* s = crux_ctx_get_string(ctx, "s");
+    CHECK(s != NULL);
+    strncpy(st->last_str, s, sizeof(st->last_str) - 1);
+    st->last_str[sizeof(st->last_str) - 1] = '\0';
+
+    int64_t dummy_i = 0;
+    CHECK(!crux_ctx_get_int(ctx, "s", &dummy_i));
+    CHECK(!crux_ctx_get_int(NULL, "i", &dummy_i));
+    CHECK(crux_ctx_get_string(ctx, "i") == NULL);
+
+    crux_app_print(st->app, "c_check_ok");
+    crux_app_print_error(st->app, "c_err_ok");
+    crux_app_log(st->app, CRUX_LOG_INFO, "c_test", "logged_from_c11");
+}
+
+int main(void) {
+    crux_app_destroy(NULL);
+    CHECK(crux_app_run(NULL) != 0);
+    CHECK(!crux_app_set_banner(NULL, "x"));
+    CHECK(!crux_app_command(NULL, "a", "d", on_check, NULL));
+
+    const char* tmp_base = getenv("TMPDIR");
+    char tmp_dir[192];
+    snprintf(tmp_dir, sizeof(tmp_dir), "%s/crux_c11_XXXXXX",
+             (tmp_base && tmp_base[0] != '\0') ? tmp_base : "/tmp");
+    CHECK(mkdtemp(tmp_dir) != NULL);
+
+    char log_path[256];
+    char hist_path[256];
+    snprintf(log_path, sizeof(log_path), "%s/test.log", tmp_dir);
+    snprintf(hist_path, sizeof(hist_path), "%s/test.hist", tmp_dir);
+
+    crux_app_t* app = crux_app_create("C11Test");
+    CHECK(app != NULL);
+    CHECK(crux_app_set_banner(app, "C11"));
+    CHECK(crux_app_set_log_file(app, log_path));
+    crux_app_set_log_level(app, CRUX_LOG_DEBUG);
+    CHECK(crux_app_set_history_file(app, hist_path));
+
+    test_state_t st;
+    memset(&st, 0, sizeof(st));
+    st.app = app;
+
+    CHECK(crux_app_command_ex(
+        app,
+        "check [--i: int=42] [--d: double=3.5] [--b: bool=true] [--s: string=hello]",
+        "Verify all C-ABI types",
+        on_check,
+        &st,
+        state_dtor));
+
+    test_state_t rejected;
+    memset(&rejected, 0, sizeof(rejected));
+    CHECK(!crux_app_command_ex(app, "help", "overwrite attempt", on_check, &rejected, state_dtor));
+    CHECK(rejected.destroyed == 0);
+    CHECK(!crux_app_command_ex(app, "bad [--x: bogus=1]", "bad type", on_check, &rejected, state_dtor));
+    CHECK(rejected.destroyed == 0);
+
+    /* Feed non-TTY REPL commands through a self-contained pipe so ctest needs no external stdin. */
+    int pfd[2] = {-1, -1};
+    CHECK(pipe(pfd) == 0);
+    const char* script = "check\ncheck --s world --b false --d 1.25 --i 7\nquit\n";
+    size_t total_len = strlen(script);
+    size_t off = 0;
+    while (off < total_len) {
+        ssize_t n = write(pfd[1], script + off, total_len - off);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        CHECK(n > 0);
+        off += (size_t)n;
+    }
+    close(pfd[1]);
+    if (pfd[0] != STDIN_FILENO) {
+        CHECK(dup2(pfd[0], STDIN_FILENO) >= 0);
+        close(pfd[0]);
+    }
+
+    int rc = crux_app_run(app);
+    CHECK(rc == 0);
+    CHECK(st.called == 2);
+    CHECK(st.last_int == 7);
+    CHECK(fabs(st.last_double - 1.25) < 1e-9);
+    CHECK(st.last_bool == false);
+    CHECK(strcmp(st.last_str, "world") == 0);
+
+    crux_app_destroy(app);
+    CHECK(st.destroyed == 1);
+    CHECK(rejected.destroyed == 0);
+
+    remove(log_path);
+    remove(hist_path);
+    rmdir(tmp_dir);
+    puts("[PASS] test_c_abi");
+    return 0;
+}

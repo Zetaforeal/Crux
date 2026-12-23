@@ -113,7 +113,7 @@ include(FetchContent)
 FetchContent_Declare(
     crux
     GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
-    GIT_TAG        v0.3.1
+    GIT_TAG        v0.4.0
     GIT_SHALLOW    TRUE
 )
 set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -127,7 +127,7 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 ### C11 (`libcrux.so` / `libcrux.dylib` Shared Library)
 
-Download a pre-built archive (`crux-v0.3.1-{linux-x86_64,macos-arm64}.tar.gz`) from [GitHub Releases](https://github.com/Zetaforeal/Crux/releases), or build from source:
+Download a pre-built archive (`crux-v0.4.0-{linux-x86_64,macos-arm64}.tar.gz`) from [GitHub Releases](https://github.com/Zetaforeal/Crux/releases), or build from source:
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -150,10 +150,10 @@ Install the self-contained wheel (bundles `libcrux` — no CMake or compiler req
 
 ```bash
 # Linux (x86_64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-linux_x86_64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-linux_x86_64.whl
 
 # macOS (Apple Silicon / arm64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.3.1/crux_tui-0.3.1-py3-none-macosx_11_0_arm64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-macosx_11_0_arm64.whl
 ```
 
 Then import directly:
@@ -192,6 +192,21 @@ Supported scalar types: `int`, `double`, `bool`, `string`, `enum`, and greedy `.
 | `↑` / `↓` | Select completion candidates or browse prefix history |
 | `F2` | Toggle the live log drawer |
 
+
+## Performance & Footprint
+
+Measured on Linux x86_64 (`-O3 -DNDEBUG`, single core; reproducible via `-DCRUX_BUILD_BENCHMARKS=ON`):
+
+| Metric | Result |
+| :--- | :--- |
+| `analyze()` fuzzy DP (1,000-command tree) | **~1.0 μs / op** |
+| `execute_command()` named options | **~194 ns / op** (~5.15M ops/s) |
+| `Logger::info()` in-memory + sanitize | **~73 ns / op** (~13.7M ops/s) |
+| `sanitize_text()` clean fast path | **~2.18 GB/s** |
+| Pre-built Python wheel (`crux-tui`, Linux x86_64) | **~464 KB** (bundles `libcrux.so`, 0 Python deps) |
+| Runtime peak RSS (`example_ping_cpp`) | **~8.0 MB** |
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the threading model, ABI isolation, and security invariants.
 
 ## License
 

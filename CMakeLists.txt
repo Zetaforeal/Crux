@@ -85,7 +85,9 @@ add_executable(crux_cli
 
 target_link_libraries(crux_cli PRIVATE crux_core)
 
-option(CRUX_BUILD_EXAMPLES "Build Crux examples" ON)
+string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" CRUX_IS_TOP_LEVEL)
+
+option(CRUX_BUILD_EXAMPLES "Build Crux examples" ${CRUX_IS_TOP_LEVEL})
 if (CRUX_BUILD_EXAMPLES)
     add_executable(example_ping_cpp
         examples/cpp/ping.cpp
@@ -98,6 +100,71 @@ if (CRUX_BUILD_EXAMPLES)
     target_link_libraries(example_ping_c PRIVATE crux)
     if (NOT MSVC)
         target_compile_options(example_ping_c PRIVATE -Wall -Wextra -Wpedantic)
+    endif ()
+endif ()
+
+option(CRUX_BUILD_TESTS "Build Crux tests" ${CRUX_IS_TOP_LEVEL})
+if (CRUX_BUILD_TESTS)
+    enable_testing()
+
+    add_executable(test_command_tree
+        tests/test_command_tree.cpp
+    )
+    target_link_libraries(test_command_tree PRIVATE crux_core)
+    if (NOT MSVC)
+        target_compile_options(test_command_tree PRIVATE -Wall -Wextra -Wpedantic)
+    endif ()
+    add_test(NAME test_command_tree COMMAND test_command_tree)
+    set_tests_properties(test_command_tree PROPERTIES TIMEOUT 60)
+
+    add_executable(test_runtime_safety
+        tests/test_runtime_safety.cpp
+    )
+    target_include_directories(test_runtime_safety PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_runtime_safety PRIVATE crux_core)
+    if (NOT MSVC)
+        target_compile_options(test_runtime_safety PRIVATE -Wall -Wextra -Wpedantic)
+    endif ()
+    add_test(NAME test_runtime_safety COMMAND test_runtime_safety)
+    set_tests_properties(test_runtime_safety PROPERTIES TIMEOUT 60)
+
+    add_executable(test_c_abi
+        tests/test_c_abi.c
+    )
+    target_link_libraries(test_c_abi PRIVATE crux)
+    if (UNIX AND NOT APPLE)
+        target_link_libraries(test_c_abi PRIVATE m)
+    endif ()
+    if (NOT MSVC)
+        target_compile_options(test_c_abi PRIVATE -Wall -Wextra -Wpedantic)
+    endif ()
+    add_test(NAME test_c_abi COMMAND test_c_abi)
+    set_tests_properties(test_c_abi PROPERTIES TIMEOUT 60)
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_Interpreter_FOUND)
+        add_test(
+            NAME test_python_binding
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python_binding.py
+        )
+        set_tests_properties(test_python_binding PROPERTIES
+            ENVIRONMENT "CRUX_LIB=$<TARGET_FILE:crux>"
+            TIMEOUT 60
+        )
+    else ()
+        message(STATUS "Python3 interpreter not found; skipping test_python_binding")
+    endif ()
+endif ()
+
+option(CRUX_BUILD_BENCHMARKS "Build Crux benchmarks" OFF)
+if (CRUX_BUILD_BENCHMARKS)
+    add_executable(crux_bench
+        benchmarks/bench_core.cpp
+    )
+    target_include_directories(crux_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(crux_bench PRIVATE crux_core)
+    if (NOT MSVC)
+        target_compile_options(crux_bench PRIVATE -Wall -Wextra -Wpedantic)
     endif ()
 endif ()
 

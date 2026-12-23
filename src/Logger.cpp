@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <mutex>
 #include <optional>
+#include <stdio.h>
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -146,7 +147,9 @@ bool Logger::set_log_file(const std::string& path,
         spdlog::file_event_handlers handlers;
         handlers.after_open = [](const spdlog::filename_t&, std::FILE* fp) {
             if (fp) {
-                (void)::fchmod(::fileno(fp), 0600);
+                if (int fd = fileno(fp); fd >= 0) {
+                    (void)::fchmod(fd, 0600);
+                }
             }
         };
         auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(

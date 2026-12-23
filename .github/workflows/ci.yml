@@ -34,10 +34,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure (Release)
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCRUX_BUILD_EXAMPLES=ON ${{ matrix.cmake_extra }}
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCRUX_BUILD_EXAMPLES=ON -DCRUX_BUILD_TESTS=ON -DCRUX_BUILD_BENCHMARKS=ON ${{ matrix.cmake_extra }}
 
       - name: Build all targets
         run: cmake --build build --parallel
+
+      - name: Run full CTest suite
+        run: ctest --test-dir build --output-on-failure --parallel 4 --no-tests=error
+
+      - name: Run core microbenchmarks
+        run: ./build/crux_bench
 
       - name: Verify C ABI exported symbols
         run: bash scripts/check_abi_symbols.sh "build/${{ matrix.lib_name }}"
@@ -54,7 +60,7 @@ jobs:
 
       - name: Run Python binding & example smoke test
         run: |
-          python3 -m py_compile bindings/python/crux.py bindings/python/build_wheel.py examples/python/ping.py
+          python3 -m py_compile bindings/python/crux.py bindings/python/build_wheel.py examples/python/ping.py tests/test_python_binding.py
           printf 'help\nping\nping --count 2 --interval 0.01 --content "hello py"\nquit\n' \
             | CRUX_LIB="$PWD/build/${{ matrix.lib_name }}" python3 examples/python/ping.py
 
@@ -79,16 +85,22 @@ jobs:
               raise SystemExit(app.run())
           '
 
-      - name: Configure & run ASan/UBSan smoke test (Linux)
+      - name: Configure & run ASan/UBSan test suite (Linux)
         if: runner.os == 'Linux'
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           cmake -B build-asan \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCRUX_BUILD_EXAMPLES=ON \
+            -DCRUX_BUILD_TESTS=ON \
             -DFETCHCONTENT_SOURCE_DIR_SPDLOG="$PWD/build/_deps/spdlog-src" \
             -DFETCHCONTENT_SOURCE_DIR_FTXUI="$PWD/build/_deps/ftxui-src" \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-          cmake --build build-asan --target example_ping_cpp --parallel
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan --target test_command_tree test_runtime_safety test_c_abi example_ping_cpp --parallel
+          ctest --test-dir build-asan --output-on-failure --parallel 4 --no-tests=error -R "^(test_command_tree|test_runtime_safety|test_c_abi)$"
           printf 'help\nping\nping --count 2 --content "asan ok"\nping --unknown 1\nquit\n' \
             | ./build-asan/example_ping_cpp
