@@ -1,37 +1,51 @@
 #include "crux/Command_Tree.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <cerrno>
 #include <charconv>
-#include <cstdlib>
-#include <sstream>
-#include <string_view>
+#include <cmath>
+#include <stdexcept>
 #include <utility>
 
 namespace crux {
 
 namespace {
 
+inline bool is_ascii_space(char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+inline char to_lower_ascii(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+inline bool is_ascii_lower(char c) noexcept {
+    return c >= 'a' && c <= 'z';
+}
+
+inline bool is_ascii_upper(char c) noexcept {
+    return c >= 'A' && c <= 'Z';
+}
+
 struct Token {
-    std::string value;
+    std::string_view raw;
+    std::string unescaped;
     std::size_t start = 0;
     std::size_t end = 0;
+    bool quoted = false;
     bool unclosed_quote = false;
+
+    std::string_view value() const noexcept {
+        return quoted ? std::string_view(unescaped) : raw;
+    }
 };
 
-struct LexResult {
+std::vector<Token> tokenize(std::string_view input) {
     std::vector<Token> tokens;
-    bool ends_with_space = false;
-};
-
-LexResult tokenize(std::string_view input) {
-    LexResult res;
     const std::size_t n = input.size();
     std::size_t i = 0;
 
     while (i < n) {
-        while (i < n && std::isspace(static_cast<unsigned char>(input[i]))) {
+        while (i < n && is_ascii_space(input[i])) {
             ++i;
         }
         if (i >= n) {
@@ -42,44 +56,46 @@ LexResult tokenize(std::string_view input) {
         tok.start = i;
 
         if (input[i] == '"') {
+            tok.quoted = true;
             ++i;
             bool closed = false;
             while (i < n) {
                 if (input[i] == '\\' && i + 1 < n) {
-                    tok.value.push_back(input[i + 1]);
+                    tok.unescaped.push_back(input[i + 1]);
                     i += 2;
                 } else if (input[i] == '"') {
                     ++i;
                     closed = true;
                     break;
                 } else {
-                    tok.value.push_back(input[i]);
+                    tok.unescaped.push_back(input[i]);
                     ++i;
                 }
             }
             tok.end = i;
+            tok.raw = input.substr(tok.start, tok.end - tok.start);
             tok.unclosed_quote = !closed;
         } else {
-            while (i < n && !std::isspace(static_cast<unsigned char>(input[i]))) {
-                tok.value.push_back(input[i]);
+            while (i < n && !is_ascii_space(input[i])) {
                 ++i;
             }
             tok.end = i;
+            tok.raw = input.substr(tok.start, tok.end - tok.start);
         }
 
-        res.tokens.push_back(std::move(tok));
+        tokens.push_back(std::move(tok));
     }
 
-    if (!input.empty() && std::isspace(static_cast<unsigned char>(input.back()))) {
-        res.ends_with_space = true;
-    }
-    return res;
+    return tokens;
 }
 
 std::string format_double(double v) {
-    std::ostringstream oss;
-    oss << v;
-    return oss.str();
+    char buf[64];
+    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v, std::chars_format::general);
+    if (ec == std::errc{}) {
+        return std::string(buf, ptr);
+    }
+    return std::to_string(v);
 }
 
 struct ArgParseResult {
@@ -88,7 +104,10 @@ struct ArgParseResult {
     std::string error;
 };
 
-ArgParseResult parse_argument(const ArgSpec& spec, const std::string& text) {
+ArgParseResult parse_argument(const ArgSpec& spec,
+                              std::string_view text,
+                              bool need_value,
+                              bool need_error) {
     switch (spec.type) {
         case ArgType::Int: {
             std::int64_t val = 0;
@@ -96,56 +115,62 @@ ArgParseResult parse_argument(const ArgSpec& spec, const std::string& text) {
             const char* end = text.data() + text.size();
             auto [ptr, ec] = std::from_chars(begin, end, val);
             if (ec != std::errc{} || ptr != end) {
-                return {false, {}, "Expected integer for <" + spec.name + ">, got '" + text + "'"};
+                if (!need_error) return {};
+                return {false, {}, "Expected integer for <" + spec.name + ">, got '" + std::string(text) + "'"};
             }
             if (spec.int_min && val < *spec.int_min) {
+                if (!need_error) return {};
                 return {false, {}, "<" + spec.name + "> must be >= " + std::to_string(*spec.int_min)};
             }
             if (spec.int_max && val > *spec.int_max) {
+                if (!need_error) return {};
                 return {false, {}, "<" + spec.name + "> must be <= " + std::to_string(*spec.int_max)};
             }
-            return {true, val, {}};
+            return {true, need_value ? ArgValue(val) : ArgValue{}, {}};
         }
 
         case ArgType::Double: {
-            if (text.empty()) {
-                return {false, {}, "Expected number for <" + spec.name + ">"};
-            }
-            errno = 0;
-            char* endptr = nullptr;
-            double val = std::strtod(text.c_str(), &endptr);
-            if (errno == ERANGE || endptr != text.c_str() + text.size()) {
-                return {false, {}, "Expected number for <" + spec.name + ">, got '" + text + "'"};
+            double val = 0.0;
+            const char* begin = text.data();
+            const char* end = text.data() + text.size();
+            auto [ptr, ec] = std::from_chars(begin, end, val, std::chars_format::general);
+            if (ec != std::errc{} || ptr != end || !std::isfinite(val)) {
+                if (!need_error) return {};
+                return {false, {}, "Expected finite number for <" + spec.name + ">, got '" + std::string(text) + "'"};
             }
             if (spec.double_min && val < *spec.double_min) {
+                if (!need_error) return {};
                 return {false, {}, "<" + spec.name + "> must be >= " + format_double(*spec.double_min)};
             }
             if (spec.double_max && val > *spec.double_max) {
+                if (!need_error) return {};
                 return {false, {}, "<" + spec.name + "> must be <= " + format_double(*spec.double_max)};
             }
-            return {true, val, {}};
+            return {true, need_value ? ArgValue(val) : ArgValue{}, {}};
         }
 
         case ArgType::Bool: {
-            if (text == "true") return {true, true, {}};
-            if (text == "false") return {true, false, {}};
+            if (text == "true") return {true, need_value ? ArgValue(true) : ArgValue{}, {}};
+            if (text == "false") return {true, need_value ? ArgValue(false) : ArgValue{}, {}};
+            if (!need_error) return {};
             return {false, {}, "Expected 'true' or 'false' for <" + spec.name + ">"};
         }
 
         case ArgType::Enum: {
             for (const auto& allowed : spec.enum_values) {
                 if (text == allowed) {
-                    return {true, text, {}};
+                    return {true, need_value ? ArgValue(std::string(text)) : ArgValue{}, {}};
                 }
             }
-            return {false, {}, "Invalid value '" + text + "' for <" + spec.name + ">"};
+            if (!need_error) return {};
+            return {false, {}, "Invalid value '" + std::string(text) + "' for <" + spec.name + ">"};
         }
 
         case ArgType::String:
         case ArgType::GreedyString:
-            return {true, text, {}};
+            return {true, need_value ? ArgValue(std::string(text)) : ArgValue{}, {}};
     }
-    return {false, {}, "Unknown argument type"};
+    return {false, {}, need_error ? "Unknown argument type" : ""};
 }
 
 std::string format_arg_usage(const ArgSpec& spec) {
@@ -168,7 +193,7 @@ std::string format_arg_usage(const ArgSpec& spec) {
     return "<" + spec.name + ">";
 }
 
-HighlightKind arg_color_for_depth(std::size_t depth) {
+HighlightKind arg_color_for_depth(std::size_t depth) noexcept {
     switch (depth % 4) {
         case 0: return HighlightKind::Arg0;
         case 1: return HighlightKind::Arg1;
@@ -177,21 +202,15 @@ HighlightKind arg_color_for_depth(std::size_t depth) {
     }
 }
 
-char to_lower_ascii(char c) {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-}
-
-bool is_word_boundary(std::string_view text, std::size_t idx) {
+bool is_word_boundary(std::string_view text, std::size_t idx) noexcept {
     if (idx == 0) return true;
     const char prev = text[idx - 1];
     const char curr = text[idx];
     if (prev == '_' || prev == '-' || prev == '/' || prev == '.') return true;
-    return std::islower(static_cast<unsigned char>(prev)) &&
-           std::isupper(static_cast<unsigned char>(curr));
+    return is_ascii_lower(prev) && is_ascii_upper(curr);
 }
 
-// Prefix-prioritized case-insensitive fuzzy subsequence scorer.
-std::optional<int> fuzzy_score(std::string_view candidate, std::string_view query) {
+std::optional<int> fuzzy_score(std::string_view candidate, std::string_view query) noexcept {
     if (query.empty()) {
         return 0;
     }
@@ -199,7 +218,6 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
         return std::nullopt;
     }
 
-    // Fast path: exact case-insensitive prefix always ranks above non-prefix matches.
     bool is_prefix = true;
     bool exact_case = true;
     for (std::size_t i = 0; i < query.size(); ++i) {
@@ -252,14 +270,16 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
 }
 
 void collect_suggestions(const CommandNode& node,
-                         const std::string& query,
+                         std::string_view query,
                          std::size_t replace_start,
                          std::size_t replace_end,
                          std::vector<Suggestion>& out) {
-    auto try_add = [&](std::string text, const std::string& desc) {
+    out.reserve(out.size() + node.literals.size() + node.arguments.size() * 2);
+
+    auto try_add = [&](std::string_view text, const std::string& desc) {
         if (auto sc = fuzzy_score(text, query)) {
             out.push_back(Suggestion{
-                std::move(text),
+                std::string(text),
                 desc,
                 replace_start,
                 replace_end,
@@ -307,109 +327,161 @@ void collect_suggestions(const CommandNode& node,
               });
 }
 
-void collect_suggestions_at_cursor(const CommandNode& root,
-                                   const std::string& input,
-                                   std::size_t cursor,
-                                   std::vector<Suggestion>& out) {
-    const std::size_t clamped = std::min(cursor, input.size());
-    const LexResult prefix_lex = tokenize(std::string_view(input).substr(0, clamped));
+void merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child) {
+    if (!child) return;
 
-    if (prefix_lex.tokens.empty()) {
-        collect_suggestions(root, "", clamped, clamped, out);
+    auto merge_into = [](CommandNode& existing, std::unique_ptr<CommandNode> incoming) {
+        if (!incoming->description.empty()) {
+            existing.description = std::move(incoming->description);
+        }
+        if (incoming->action) {
+            existing.action = std::move(incoming->action);
+        }
+        if (incoming->arg_spec) {
+            existing.arg_spec = std::move(incoming->arg_spec);
+        }
+        for (auto& [_, sub] : incoming->literals) {
+            merge_child_node(existing, std::move(sub));
+        }
+        for (auto& sub : incoming->arguments) {
+            merge_child_node(existing, std::move(sub));
+        }
+    };
+
+    if (!child->is_argument()) {
+        if (auto it = parent.literals.find(child->name); it != parent.literals.end()) {
+            merge_into(*it->second, std::move(child));
+            return;
+        }
+        std::string key = child->name;
+        parent.literals.emplace(std::move(key), std::move(child));
         return;
     }
 
-    // If cursor sits inside a token, extend replace_end to the full token end.
-    std::size_t replace_end = clamped;
-    if (!prefix_lex.ends_with_space) {
-        const LexResult full_lex = tokenize(input);
-        const std::size_t last_start = prefix_lex.tokens.back().start;
-        for (const auto& t : full_lex.tokens) {
-            if (t.start == last_start) {
-                replace_end = t.end;
-                break;
-            }
-        }
-    }
-
-    const std::size_t complete_count = prefix_lex.ends_with_space
-                                           ? prefix_lex.tokens.size()
-                                           : prefix_lex.tokens.size() - 1;
-
-    const CommandNode* cur = &root;
-    for (std::size_t i = 0; i < complete_count; ++i) {
-        const Token& tok = prefix_lex.tokens[i];
-        if (tok.unclosed_quote) {
+    for (auto& existing : parent.arguments) {
+        if (existing->arg_spec->name == child->arg_spec->name &&
+            existing->arg_spec->type == child->arg_spec->type) {
+            merge_into(*existing, std::move(child));
             return;
         }
+    }
+    parent.arguments.push_back(std::move(child));
+}
 
-        if (auto it = cur->literals.find(tok.value); it != cur->literals.end()) {
-            cur = it->second.get();
-            continue;
-        }
+struct CursorTarget {
+    std::size_t token_index = 0; // Collect suggestions from node before consuming this token.
+    std::string query_owned;
+    std::string_view query;
+    std::size_t replace_start = 0;
+    std::size_t replace_end = 0;
+};
 
-        const CommandNode* next_node = nullptr;
-        for (const auto& arg_node : cur->arguments) {
-            const ArgSpec& spec = *arg_node->arg_spec;
-            if (spec.type == ArgType::GreedyString) {
-                return;
-            }
-            if (parse_argument(spec, tok.value).ok) {
-                next_node = arg_node.get();
-                break;
-            }
+CursorTarget resolve_cursor_target(std::string_view input,
+                                   const std::vector<Token>& tokens,
+                                   std::size_t cursor) {
+    const std::size_t clamped = std::min(cursor, input.size());
+    CursorTarget target;
+    target.replace_start = clamped;
+    target.replace_end = clamped;
+
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        const Token& tok = tokens[i];
+        if (clamped < tok.start) {
+            target.token_index = i;
+            return target;
         }
-        if (!next_node) {
-            return;
+        if (clamped <= tok.end) {
+            if (clamped == tok.start) {
+                target.token_index = i;
+                return target;
+            }
+            target.token_index = i;
+            target.replace_start = tok.start;
+            target.replace_end = tok.end;
+            if (!tok.quoted) {
+                target.query = input.substr(tok.start, clamped - tok.start);
+            } else {
+                auto sub = tokenize(input.substr(tok.start, clamped - tok.start));
+                if (!sub.empty()) {
+                    target.query_owned = std::move(sub[0].unescaped);
+                    target.query = target.query_owned;
+                }
+            }
+            return target;
         }
-        cur = next_node;
     }
 
-    if (prefix_lex.ends_with_space) {
-        collect_suggestions(*cur, "", clamped, clamped, out);
-    } else {
-        const Token& active_tok = prefix_lex.tokens.back();
-        collect_suggestions(*cur, active_tok.value, active_tok.start, replace_end, out);
+    target.token_index = tokens.size();
+    return target;
+}
+
+std::string quote_if_needed(const std::string& text) {
+    bool needs_quote = false;
+    for (char c : text) {
+        if (is_ascii_space(c) || c == '"') {
+            needs_quote = true;
+            break;
+        }
     }
+    if (!needs_quote) {
+        return text;
+    }
+    std::string out;
+    out.reserve(text.size() + 2);
+    out.push_back('"');
+    for (char c : text) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+        }
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
 }
 
 } // namespace
 
-void CommandContext::set(const std::string& name, ArgValue value) {
-    args_[name] = std::move(value);
+void CommandContext::set(std::string_view name, ArgValue value) {
+    if (auto it = args_.find(name); it != args_.end()) {
+        it->second = std::move(value);
+        return;
+    }
+    args_.emplace(std::string(name), std::move(value));
 }
 
-bool CommandContext::has(const std::string& name) const {
+bool CommandContext::has(std::string_view name) const {
     return args_.contains(name);
 }
 
-std::int64_t CommandContext::get_int(const std::string& name) const {
-    return std::get<std::int64_t>(args_.at(name));
+std::int64_t CommandContext::get_int(std::string_view name) const {
+    auto it = args_.find(name);
+    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
+    return std::get<std::int64_t>(it->second);
 }
 
-double CommandContext::get_double(const std::string& name) const {
-    return std::get<double>(args_.at(name));
+double CommandContext::get_double(std::string_view name) const {
+    auto it = args_.find(name);
+    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
+    return std::get<double>(it->second);
 }
 
-bool CommandContext::get_bool(const std::string& name) const {
-    return std::get<bool>(args_.at(name));
+bool CommandContext::get_bool(std::string_view name) const {
+    auto it = args_.find(name);
+    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
+    return std::get<bool>(it->second);
 }
 
-const std::string& CommandContext::get_string(const std::string& name) const {
-    return std::get<std::string>(args_.at(name));
+const std::string& CommandContext::get_string(std::string_view name) const {
+    auto it = args_.find(name);
+    if (it == args_.end()) throw std::out_of_range("Missing argument: " + std::string(name));
+    return std::get<std::string>(it->second);
 }
 
 CommandBuilder::CommandBuilder(std::unique_ptr<CommandNode> node)
     : node_(std::move(node)) {}
 
 CommandBuilder&& CommandBuilder::then(CommandBuilder child) {
-    auto child_node = child.build();
-    if (child_node->is_argument()) {
-        node_->arguments.push_back(std::move(child_node));
-    } else {
-        std::string key = child_node->name;
-        node_->literals[key] = std::move(child_node);
-    }
+    merge_child_node(*node_, child.build());
     return std::move(*this);
 }
 
@@ -437,7 +509,6 @@ CommandBuilder arg_int(std::string name,
                        std::optional<std::int64_t> min,
                        std::optional<std::int64_t> max) {
     auto node = std::make_unique<CommandNode>();
-    node->name = name;
     ArgSpec spec;
     spec.name = std::move(name);
     spec.type = ArgType::Int;
@@ -451,7 +522,6 @@ CommandBuilder arg_double(std::string name,
                           std::optional<double> min,
                           std::optional<double> max) {
     auto node = std::make_unique<CommandNode>();
-    node->name = name;
     ArgSpec spec;
     spec.name = std::move(name);
     spec.type = ArgType::Double;
@@ -463,7 +533,6 @@ CommandBuilder arg_double(std::string name,
 
 CommandBuilder arg_bool(std::string name) {
     auto node = std::make_unique<CommandNode>();
-    node->name = name;
     ArgSpec spec;
     spec.name = std::move(name);
     spec.type = ArgType::Bool;
@@ -473,7 +542,6 @@ CommandBuilder arg_bool(std::string name) {
 
 CommandBuilder arg_string(std::string name, Suggester suggester) {
     auto node = std::make_unique<CommandNode>();
-    node->name = name;
     ArgSpec spec;
     spec.name = std::move(name);
     spec.type = ArgType::String;
@@ -484,7 +552,6 @@ CommandBuilder arg_string(std::string name, Suggester suggester) {
 
 CommandBuilder arg_enum(std::string name, std::vector<std::string> values) {
     auto node = std::make_unique<CommandNode>();
-    node->name = name;
     ArgSpec spec;
     spec.name = std::move(name);
     spec.type = ArgType::Enum;
@@ -495,7 +562,6 @@ CommandBuilder arg_enum(std::string name, std::vector<std::string> values) {
 
 CommandBuilder arg_greedy(std::string name) {
     auto node = std::make_unique<CommandNode>();
-    node->name = name;
     ArgSpec spec;
     spec.name = std::move(name);
     spec.type = ArgType::GreedyString;
@@ -504,63 +570,64 @@ CommandBuilder arg_greedy(std::string name) {
 }
 
 void Command_Tree::add(CommandBuilder builder) {
-    merge_node(root_, builder.build());
+    merge_child_node(root_, builder.build());
 }
 
-void Command_Tree::merge_node(CommandNode& parent, std::unique_ptr<CommandNode> child) {
-    if (!child) return;
-
-    if (!child->is_argument()) {
-        auto it = parent.literals.find(child->name);
-        if (it == parent.literals.end()) {
-            std::string key = child->name;
-            parent.literals[key] = std::move(child);
-            return;
-        }
-        CommandNode& existing = *it->second;
-        if (!child->description.empty()) {
-            existing.description = std::move(child->description);
-        }
-        if (child->action) {
-            existing.action = std::move(child->action);
-        }
-        for (auto& [_, sub] : child->literals) {
-            merge_node(existing, std::move(sub));
-        }
-        for (auto& sub : child->arguments) {
-            merge_node(existing, std::move(sub));
-        }
-    } else {
-        parent.arguments.push_back(std::move(child));
-    }
-}
-
-ParseResult Command_Tree::analyze(const std::string& input, std::size_t cursor) const {
+ParseResult Command_Tree::run_pipeline(std::string_view input,
+                                       std::size_t cursor,
+                                       bool need_spans,
+                                       bool need_suggestions,
+                                       bool need_context) const {
     ParseResult result;
-    collect_suggestions_at_cursor(root_, input, cursor, result.suggestions);
+    const std::vector<Token> tokens = tokenize(input);
 
-    const LexResult lex = tokenize(input);
-    if (lex.tokens.empty()) {
+    CursorTarget target;
+    if (need_suggestions) {
+        target = resolve_cursor_target(input, tokens, cursor);
+    }
+
+    if (tokens.empty()) {
+        if (need_suggestions) {
+            collect_suggestions(root_, target.query, target.replace_start, target.replace_end, result.suggestions);
+        }
         result.error_message = "Empty command";
         result.error_pos = 0;
         return result;
     }
 
+    if (need_spans) {
+        result.spans.reserve(tokens.size());
+    }
+
     const CommandNode* cur = &root_;
     std::size_t arg_depth = 0;
+    bool suggestions_collected = false;
 
-    for (std::size_t idx = 0; idx < lex.tokens.size(); ++idx) {
-        const Token& tok = lex.tokens[idx];
+    for (std::size_t idx = 0; idx < tokens.size(); ++idx) {
+        if (need_suggestions && !suggestions_collected && idx == target.token_index) {
+            collect_suggestions(*cur, target.query, target.replace_start, target.replace_end, result.suggestions);
+            suggestions_collected = true;
+            if (!need_spans && !need_context) {
+                return result;
+            }
+        }
+
+        const Token& tok = tokens[idx];
 
         if (tok.unclosed_quote) {
-            result.spans.push_back({tok.start, tok.end, HighlightKind::Error});
+            if (need_spans) {
+                result.spans.push_back({tok.start, tok.end, HighlightKind::Error});
+            }
             result.error_message = "Unclosed quote";
             result.error_pos = tok.start;
             return result;
         }
 
-        if (auto it = cur->literals.find(tok.value); it != cur->literals.end()) {
-            result.spans.push_back({tok.start, tok.end, HighlightKind::Literal});
+        const std::string_view tok_val = tok.value();
+        if (auto it = cur->literals.find(tok_val); it != cur->literals.end()) {
+            if (need_spans) {
+                result.spans.push_back({tok.start, tok.end, HighlightKind::Literal});
+            }
             cur = it->second.get();
             continue;
         }
@@ -572,23 +639,32 @@ ParseResult Command_Tree::analyze(const std::string& input, std::size_t cursor) 
             const ArgSpec& spec = *arg_node->arg_spec;
 
             if (spec.type == ArgType::GreedyString) {
-                result.context.set(spec.name, input.substr(tok.start));
-                result.spans.push_back({tok.start, input.size(), arg_color_for_depth(arg_depth)});
+                if (need_context) {
+                    result.context.set(spec.name, std::string(input.substr(tok.start)));
+                }
+                if (need_spans) {
+                    result.spans.push_back({tok.start, input.size(), arg_color_for_depth(arg_depth)});
+                }
                 cur = arg_node.get();
                 matched_arg = arg_node.get();
-                idx = lex.tokens.size();
+                idx = tokens.size();
                 break;
             }
 
-            ArgParseResult parsed = parse_argument(spec, tok.value);
+            const bool want_err = (need_spans || need_context) && first_error.empty();
+            ArgParseResult parsed = parse_argument(spec, tok_val, need_context, want_err);
             if (parsed.ok) {
-                result.context.set(spec.name, std::move(parsed.value));
-                result.spans.push_back({tok.start, tok.end, arg_color_for_depth(arg_depth)});
+                if (need_context) {
+                    result.context.set(spec.name, std::move(parsed.value));
+                }
+                if (need_spans) {
+                    result.spans.push_back({tok.start, tok.end, arg_color_for_depth(arg_depth)});
+                }
                 ++arg_depth;
                 matched_arg = arg_node.get();
                 cur = arg_node.get();
                 break;
-            } else if (first_error.empty()) {
+            } else if (want_err && !parsed.error.empty()) {
                 first_error = std::move(parsed.error);
             }
         }
@@ -597,20 +673,26 @@ ParseResult Command_Tree::analyze(const std::string& input, std::size_t cursor) 
             continue;
         }
 
-        result.spans.push_back({tok.start, tok.end, HighlightKind::Error});
-        for (std::size_t rest_i = idx + 1; rest_i < lex.tokens.size(); ++rest_i) {
-            result.spans.push_back({lex.tokens[rest_i].start, lex.tokens[rest_i].end, HighlightKind::Error});
+        if (need_spans) {
+            result.spans.push_back({tok.start, tok.end, HighlightKind::Error});
+            for (std::size_t rest_i = idx + 1; rest_i < tokens.size(); ++rest_i) {
+                result.spans.push_back({tokens[rest_i].start, tokens[rest_i].end, HighlightKind::Error});
+            }
         }
 
         result.error_pos = tok.start;
         if (!first_error.empty()) {
             result.error_message = std::move(first_error);
         } else if (cur == &root_) {
-            result.error_message = "Unknown command '" + tok.value + "'";
+            result.error_message = "Unknown command '" + std::string(tok_val) + "'";
         } else {
-            result.error_message = "Unexpected argument '" + tok.value + "'";
+            result.error_message = "Unexpected argument '" + std::string(tok_val) + "'";
         }
         return result;
+    }
+
+    if (need_suggestions && !suggestions_collected && target.token_index == tokens.size()) {
+        collect_suggestions(*cur, target.query, target.replace_start, target.replace_end, result.suggestions);
     }
 
     if (cur->action) {
@@ -625,8 +707,16 @@ ParseResult Command_Tree::analyze(const std::string& input, std::size_t cursor) 
     return result;
 }
 
-ParseResult Command_Tree::execute_command(const std::string& input) const {
-    ParseResult result = analyze(input);
+ParseResult Command_Tree::analyze(std::string_view input, std::size_t cursor) const {
+    return run_pipeline(input, cursor, true, true, true);
+}
+
+std::vector<Suggestion> Command_Tree::suggest(std::string_view input, std::size_t cursor) const {
+    return run_pipeline(input, cursor, false, true, false).suggestions;
+}
+
+ParseResult Command_Tree::execute_command(std::string_view input) const {
+    ParseResult result = run_pipeline(input, input.size(), false, false, true);
     if (result.ok && result.matched_node && result.matched_node->action) {
         result.matched_node->action(result.context);
     }
@@ -635,7 +725,8 @@ ParseResult Command_Tree::execute_command(const std::string& input) const {
 
 std::vector<CommandInfo> Command_Tree::list_commands() const {
     std::vector<CommandInfo> result;
-    collect_commands(root_, "", result);
+    std::string prefix_buf;
+    collect_commands(root_, prefix_buf, result);
     std::sort(result.begin(), result.end(),
               [](const CommandInfo& a, const CommandInfo& b) {
                   return a.usage < b.usage;
@@ -644,21 +735,26 @@ std::vector<CommandInfo> Command_Tree::list_commands() const {
 }
 
 void Command_Tree::collect_commands(const CommandNode& node,
-                                    const std::string& prefix,
+                                    std::string& prefix_buf,
                                     std::vector<CommandInfo>& out) {
     if (node.action) {
-        out.push_back(CommandInfo{prefix, node.description});
+        out.push_back(CommandInfo{prefix_buf, node.description});
     }
 
+    const std::size_t base_len = prefix_buf.size();
+
     for (const auto& [word, child] : node.literals) {
-        std::string next = prefix.empty() ? word : (prefix + " " + word);
-        collect_commands(*child, next, out);
+        if (base_len > 0) prefix_buf.push_back(' ');
+        prefix_buf.append(word);
+        collect_commands(*child, prefix_buf, out);
+        prefix_buf.resize(base_len);
     }
 
     for (const auto& child : node.arguments) {
-        std::string label = format_arg_usage(*child->arg_spec);
-        std::string next = prefix.empty() ? label : (prefix + " " + label);
-        collect_commands(*child, next, out);
+        if (base_len > 0) prefix_buf.push_back(' ');
+        prefix_buf.append(format_arg_usage(*child->arg_spec));
+        collect_commands(*child, prefix_buf, out);
+        prefix_buf.resize(base_len);
     }
 }
 
@@ -676,20 +772,23 @@ void CompletionSession::reset() {
     index_ = 0;
     anchor_start_ = 0;
     current_end_ = 0;
+    last_input_.clear();
+    last_cursor_ = 0;
 }
 
 bool CompletionSession::step(const Command_Tree& tree,
                              std::string& input,
                              std::size_t& cursor,
                              int delta) {
+    // Auto-reset if caller mutated input or moved cursor without calling reset().
+    if (active_ && (input != last_input_ || cursor != last_cursor_ ||
+                    anchor_start_ > current_end_ || current_end_ > input.size())) {
+        reset();
+    }
+
     if (!active_) {
-        ParseResult res = tree.analyze(input, cursor);
-        candidates_.clear();
-        for (auto& s : res.suggestions) {
-            if (s.insertable) {
-                candidates_.push_back(std::move(s));
-            }
-        }
+        candidates_ = tree.suggest(input, cursor);
+        std::erase_if(candidates_, [](const Suggestion& s) { return !s.insertable; });
         if (candidates_.empty()) {
             return false;
         }
@@ -713,10 +812,12 @@ bool CompletionSession::step(const Command_Tree& tree,
 }
 
 void CompletionSession::apply_current(std::string& input, std::size_t& cursor) {
-    const std::string& replacement = candidates_[index_].text;
+    const std::string replacement = quote_if_needed(candidates_[index_].text);
     input.replace(anchor_start_, current_end_ - anchor_start_, replacement);
     current_end_ = anchor_start_ + replacement.size();
     cursor = current_end_;
+    last_input_ = input;
+    last_cursor_ = cursor;
 }
 
 } // namespace crux

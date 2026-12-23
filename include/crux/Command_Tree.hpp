@@ -6,11 +6,29 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
 
 namespace crux {
+
+struct StringHash {
+    using is_transparent = void;
+
+    std::size_t operator()(std::string_view sv) const noexcept {
+        return std::hash<std::string_view>{}(sv);
+    }
+    std::size_t operator()(const std::string& s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+    std::size_t operator()(const char* s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+};
+
+template <typename V>
+using StringMap = std::unordered_map<std::string, V, StringHash, std::equal_to<>>;
 
 enum class ArgType {
     Int,
@@ -22,7 +40,7 @@ enum class ArgType {
 };
 
 using ArgValue = std::variant<std::int64_t, double, bool, std::string>;
-using Suggester = std::function<std::vector<std::string>(const std::string& prefix)>;
+using Suggester = std::function<std::vector<std::string>(std::string_view prefix)>;
 
 struct ArgSpec {
     std::string name;
@@ -37,16 +55,16 @@ struct ArgSpec {
 
 class CommandContext {
 public:
-    void set(const std::string& name, ArgValue value);
-    bool has(const std::string& name) const;
+    void set(std::string_view name, ArgValue value);
+    bool has(std::string_view name) const;
 
-    std::int64_t get_int(const std::string& name) const;
-    double get_double(const std::string& name) const;
-    bool get_bool(const std::string& name) const;
-    const std::string& get_string(const std::string& name) const;
+    std::int64_t get_int(std::string_view name) const;
+    double get_double(std::string_view name) const;
+    bool get_bool(std::string_view name) const;
+    const std::string& get_string(std::string_view name) const;
 
 private:
-    std::unordered_map<std::string, ArgValue> args_;
+    StringMap<ArgValue> args_;
 };
 
 using CommandHandler = std::function<void(const CommandContext&)>;
@@ -85,10 +103,10 @@ struct CommandNode {
     std::string description;
     std::optional<ArgSpec> arg_spec;
     CommandHandler action;
-    std::unordered_map<std::string, std::unique_ptr<CommandNode>> literals;
+    StringMap<std::unique_ptr<CommandNode>> literals;
     std::vector<std::unique_ptr<CommandNode>> arguments;
 
-    bool is_argument() const { return arg_spec.has_value(); }
+    bool is_argument() const noexcept { return arg_spec.has_value(); }
 };
 
 struct ParseResult {
@@ -130,18 +148,25 @@ CommandBuilder arg_greedy(std::string name);
 class Command_Tree {
 public:
     void add(CommandBuilder builder);
-    ParseResult analyze(const std::string& input,
+    ParseResult analyze(std::string_view input,
                         std::size_t cursor = std::string::npos) const;
-    ParseResult execute_command(const std::string& input) const;
+    std::vector<Suggestion> suggest(std::string_view input,
+                                    std::size_t cursor = std::string::npos) const;
+    ParseResult execute_command(std::string_view input) const;
     std::vector<CommandInfo> list_commands() const;
 
 private:
-    CommandNode root_;
+    ParseResult run_pipeline(std::string_view input,
+                             std::size_t cursor,
+                             bool need_spans,
+                             bool need_suggestions,
+                             bool need_context) const;
 
-    static void merge_node(CommandNode& parent, std::unique_ptr<CommandNode> child);
     static void collect_commands(const CommandNode& node,
-                                 const std::string& prefix,
+                                 std::string& prefix_buf,
                                  std::vector<CommandInfo>& out);
+
+    CommandNode root_;
 };
 
 class CompletionSession {
@@ -150,9 +175,9 @@ public:
     bool tab_prev(const Command_Tree& tree, std::string& input, std::size_t& cursor);
     void reset();
 
-    bool is_active() const { return active_; }
-    std::size_t active_index() const { return index_; }
-    const std::vector<Suggestion>& candidates() const { return candidates_; }
+    bool is_active() const noexcept { return active_; }
+    std::size_t active_index() const noexcept { return index_; }
+    const std::vector<Suggestion>& candidates() const noexcept { return candidates_; }
 
 private:
     bool step(const Command_Tree& tree, std::string& input, std::size_t& cursor, int delta);
@@ -163,6 +188,8 @@ private:
     std::size_t index_ = 0;
     std::size_t anchor_start_ = 0;
     std::size_t current_end_ = 0;
+    std::string last_input_;
+    std::size_t last_cursor_ = 0;
 };
 
 } // namespace crux
