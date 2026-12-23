@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 4.4)
-project(crux LANGUAGES CXX)
+project(crux LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,6 +82,22 @@ add_executable(Crux
 )
 
 target_link_libraries(Crux PRIVATE crux_core)
+
+option(CRUX_BUILD_EXAMPLES "Build Crux examples" ON)
+if (CRUX_BUILD_EXAMPLES)
+    add_executable(example_ping_cpp
+        examples/cpp/ping.cpp
+    )
+    target_link_libraries(example_ping_cpp PRIVATE crux_core)
+
+    add_executable(example_ping_c
+        examples/c/ping.c
+    )
+    target_link_libraries(example_ping_c PRIVATE crux)
+    if (NOT MSVC)
+        target_compile_options(example_ping_c PRIVATE -Wall -Wextra -Wpedantic)
+    endif ()
+endif ()
 
 if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/ping.cpp")
     add_executable(ping_cpp
