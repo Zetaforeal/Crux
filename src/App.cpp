@@ -57,6 +57,9 @@ App& App::set_log_file(const std::string& path) {
 }
 
 App& App::set_history_file(const std::string& path) {
+    if (is_running()) {
+        return *this;
+    }
     history_file_.clear();
     if (path.empty()) {
         return *this;
@@ -103,7 +106,42 @@ void App::clear_console() const {
     }
 }
 
-void App::register_bound(const ExternalCommand& cmd) {
+App& App::command(std::string_view pattern,
+                  std::string description,
+                  CommandHandler handler) {
+    if (!register_command(pattern, std::move(description), std::move(handler))) {
+        logger_.warn(name_, "Failed to register command pattern: " + std::string(pattern));
+    }
+    return *this;
+}
+
+bool App::register_command(std::string_view pattern,
+                           std::string description,
+                           CommandHandler handler) {
+    if (is_running()) {
+        return false;
+    }
+    return register_pattern(tree_, pattern, std::move(description), std::move(handler));
+}
+
+App& App::bind(std::vector<std::string> path,
+               std::vector<std::string> exec_argv,
+               std::string description,
+               bool allow_args,
+               bool end_of_options) {
+    if (is_running()) {
+        return *this;
+    }
+    ExternalCommand cmd;
+    cmd.segments.reserve(path.size());
+    for (auto& word : path) {
+        cmd.segments.push_back(PatternSegment{std::move(word), std::nullopt});
+    }
+    cmd.exec_argv = std::move(exec_argv);
+    cmd.description = std::move(description);
+    cmd.allow_args = allow_args;
+    cmd.end_of_options = end_of_options;
+
     const std::string source = join_segments(cmd.segments);
     OutputSink sink{
         .on_stdout = [this](const std::string& line) {
@@ -115,35 +153,27 @@ void App::register_bound(const ExternalCommand& cmd) {
         },
     };
     register_external(tree_, cmd, sink);
-}
-
-App& App::bind(std::vector<std::string> path,
-               std::vector<std::string> exec_argv,
-               std::string description,
-               bool allow_args,
-               bool end_of_options) {
-    ExternalCommand cmd;
-    cmd.segments.reserve(path.size());
-    for (auto& word : path) {
-        cmd.segments.push_back(PatternSegment{std::move(word), std::nullopt});
-    }
-    cmd.exec_argv = std::move(exec_argv);
-    cmd.description = std::move(description);
-    cmd.allow_args = allow_args;
-    cmd.end_of_options = end_of_options;
-    register_bound(cmd);
     return *this;
 }
 
 App& App::bind_native(CommandBuilder builder) {
-    tree_.add(std::move(builder));
+    if (!is_running()) {
+        tree_.add(std::move(builder));
+    }
     return *this;
 }
 
-App& App::load_manifest(const std::string& file_path) {
-    for (const auto& cmd : load_config(file_path)) {
-        register_bound(cmd);
+App& App::set_banner(std::string banner_text) {
+    if (is_running()) {
+        return *this;
     }
+    for (auto& plugin : plugins_) {
+        if (plugin && plugin->name() == "banner") {
+            plugin = make_banner_plugin(std::move(banner_text));
+            return *this;
+        }
+    }
+    plugins_.insert(plugins_.begin(), make_banner_plugin(std::move(banner_text)));
     return *this;
 }
 
@@ -269,6 +299,9 @@ int App::run() {
         } catch (const std::exception& ex) {
             print_error(std::string("Command failed: ") + ex.what());
             logger_.error(name_, std::string("Unhandled exception: ") + ex.what());
+        } catch (...) {
+            print_error("Command failed: unknown error");
+            logger_.error(name_, "Unhandled non-standard exception");
         }
         return running_.load(std::memory_order_relaxed);
     };
@@ -313,6 +346,8 @@ int App::run() {
             execute_line(line);
         }
     }
+
+    running_.store(false, std::memory_order_release);
 
     if (!history_file_.empty() && !history_.save(history_file_)) {
         logger_.warn(name_, "Failed to save history file: " + history_file_);

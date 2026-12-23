@@ -173,23 +173,29 @@ ArgParseResult parse_argument(const ArgSpec& spec,
 }
 
 std::string format_arg_usage(const ArgSpec& spec) {
+    const char open = spec.is_optional() ? '[' : '<';
+    const char close = spec.is_optional() ? ']' : '>';
+    const std::string def = spec.is_optional() ? ("=" + spec.default_display) : "";
+
     switch (spec.type) {
-        case ArgType::Int:          return "<" + spec.name + ": int>";
-        case ArgType::Double:       return "<" + spec.name + ": double>";
-        case ArgType::Bool:         return "<" + spec.name + ": bool>";
-        case ArgType::String:       return "<" + spec.name + ": string>";
-        case ArgType::GreedyString: return "<" + spec.name + "...>";
+        case ArgType::Int:          return std::string(1, open) + spec.name + ": int" + def + close;
+        case ArgType::Double:       return std::string(1, open) + spec.name + ": double" + def + close;
+        case ArgType::Bool:         return std::string(1, open) + spec.name + ": bool" + def + close;
+        case ArgType::String:       return std::string(1, open) + spec.name + ": string" + def + close;
+        case ArgType::GreedyString: return std::string(1, open) + spec.name + "..." + def + close;
         case ArgType::Enum: {
-            std::string s = "<" + spec.name + ": ";
+            std::string s(1, open);
+            s += spec.name + ": ";
             for (std::size_t i = 0; i < spec.enum_values.size(); ++i) {
                 if (i > 0) s += '|';
                 s += spec.enum_values[i];
             }
-            s += '>';
+            s += def;
+            s += close;
             return s;
         }
     }
-    return "<" + spec.name + ">";
+    return std::string(1, open) + spec.name + def + close;
 }
 
 HighlightKind arg_color_for_depth(std::size_t depth) noexcept {
@@ -330,51 +336,54 @@ void collect_suggestions(const CommandNode& node,
 
 constexpr std::size_t kMaxTreeDepth = 32;
 
-void merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child, std::size_t depth = 0) {
-    if (!child || depth >= kMaxTreeDepth) return;
+bool merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child, std::size_t depth = 0) {
+    if (!child || depth >= kMaxTreeDepth) return false;
 
-    auto merge_into = [depth](CommandNode& existing, std::unique_ptr<CommandNode> incoming) {
-        const bool can_overwrite = !existing.protected_node || incoming->protected_node;
-        if (can_overwrite) {
-            if (!incoming->description.empty()) {
-                existing.description = std::move(incoming->description);
-            }
-            if (incoming->action) {
-                existing.action = std::move(incoming->action);
-            }
-            if (incoming->arg_spec) {
-                existing.arg_spec = std::move(incoming->arg_spec);
-            }
-            if (incoming->protected_node) {
-                existing.protected_node = true;
-            }
+    auto merge_into = [depth](CommandNode& existing, std::unique_ptr<CommandNode> incoming) -> bool {
+        if (existing.protected_node && !incoming->protected_node) {
+            return false;
         }
+        if (!incoming->description.empty()) {
+            existing.description = std::move(incoming->description);
+        }
+        if (incoming->action) {
+            existing.action = std::move(incoming->action);
+            existing.hidden_in_help = incoming->hidden_in_help;
+        }
+        if (incoming->arg_spec) {
+            existing.arg_spec = std::move(incoming->arg_spec);
+        }
+        if (incoming->protected_node) {
+            existing.protected_node = true;
+        }
+
+        bool ok = true;
         for (auto& [_, sub] : incoming->literals) {
-            merge_child_node(existing, std::move(sub), depth + 1);
+            if (!merge_child_node(existing, std::move(sub), depth + 1)) ok = false;
         }
         for (auto& sub : incoming->arguments) {
-            merge_child_node(existing, std::move(sub), depth + 1);
+            if (!merge_child_node(existing, std::move(sub), depth + 1)) ok = false;
         }
+        return ok;
     };
 
     if (!child->is_argument()) {
         if (auto it = parent.literals.find(child->name); it != parent.literals.end()) {
-            merge_into(*it->second, std::move(child));
-            return;
+            return merge_into(*it->second, std::move(child));
         }
         std::string key = child->name;
         parent.literals.emplace(std::move(key), std::move(child));
-        return;
+        return true;
     }
 
     for (auto& existing : parent.arguments) {
         if (existing->arg_spec->name == child->arg_spec->name &&
             existing->arg_spec->type == child->arg_spec->type) {
-            merge_into(*existing, std::move(child));
-            return;
+            return merge_into(*existing, std::move(child));
         }
     }
     parent.arguments.push_back(std::move(child));
+    return true;
 }
 
 struct CursorTarget {
@@ -456,6 +465,14 @@ void CommandContext::set(std::string_view name, ArgValue value) {
     args_.emplace(std::string(name), std::move(value));
 }
 
+bool CommandContext::try_set(std::string_view name, const ArgValue& value) {
+    if (args_.contains(name)) {
+        return false;
+    }
+    args_.emplace(std::string(name), value);
+    return true;
+}
+
 bool CommandContext::has(std::string_view name) const {
     return args_.contains(name);
 }
@@ -484,6 +501,42 @@ const std::string& CommandContext::get_string(std::string_view name) const {
     return std::get<std::string>(it->second);
 }
 
+bool CommandContext::try_get_int(std::string_view name, std::int64_t& out) const noexcept {
+    auto it = args_.find(name);
+    if (it == args_.end()) return false;
+    if (const auto* v = std::get_if<std::int64_t>(&it->second)) {
+        out = *v;
+        return true;
+    }
+    return false;
+}
+
+bool CommandContext::try_get_double(std::string_view name, double& out) const noexcept {
+    auto it = args_.find(name);
+    if (it == args_.end()) return false;
+    if (const auto* v = std::get_if<double>(&it->second)) {
+        out = *v;
+        return true;
+    }
+    return false;
+}
+
+bool CommandContext::try_get_bool(std::string_view name, bool& out) const noexcept {
+    auto it = args_.find(name);
+    if (it == args_.end()) return false;
+    if (const auto* v = std::get_if<bool>(&it->second)) {
+        out = *v;
+        return true;
+    }
+    return false;
+}
+
+const std::string* CommandContext::try_get_string(std::string_view name) const noexcept {
+    auto it = args_.find(name);
+    if (it == args_.end()) return nullptr;
+    return std::get_if<std::string>(&it->second);
+}
+
 CommandBuilder::CommandBuilder(std::unique_ptr<CommandNode> node)
     : node_(std::move(node)) {}
 
@@ -504,6 +557,19 @@ CommandBuilder&& CommandBuilder::executes(CommandHandler handler) {
 
 CommandBuilder&& CommandBuilder::protect(bool enabled) {
     node_->protected_node = enabled;
+    return std::move(*this);
+}
+
+CommandBuilder&& CommandBuilder::hide_in_help(bool hidden) {
+    node_->hidden_in_help = hidden;
+    return std::move(*this);
+}
+
+CommandBuilder&& CommandBuilder::with_default(ArgValue value, std::string display) {
+    if (node_->arg_spec) {
+        node_->arg_spec->default_value = std::move(value);
+        node_->arg_spec->default_display = std::move(display);
+    }
     return std::move(*this);
 }
 
@@ -581,8 +647,8 @@ CommandBuilder arg_greedy(std::string name) {
     return CommandBuilder(std::move(node));
 }
 
-void Command_Tree::add(CommandBuilder builder) {
-    merge_child_node(root_, builder.build());
+bool Command_Tree::add(CommandBuilder builder) {
+    return merge_child_node(root_, builder.build());
 }
 
 ParseResult Command_Tree::run_pipeline(std::string_view input,
@@ -748,7 +814,7 @@ std::vector<CommandInfo> Command_Tree::list_commands() const {
 void Command_Tree::collect_commands(const CommandNode& node,
                                     std::string& prefix_buf,
                                     std::vector<CommandInfo>& out) {
-    if (node.action) {
+    if (node.action && !node.hidden_in_help) {
         out.push_back(CommandInfo{prefix_buf, node.description});
     }
 

@@ -23,8 +23,6 @@ struct ExternalCommand {
     std::string description;
     bool allow_args = true;
     bool end_of_options = false;
-
-    bool has_schema() const noexcept;
 };
 
 struct OutputSink {
@@ -32,8 +30,14 @@ struct OutputSink {
     LineCallback on_stderr;
 };
 
-std::optional<ExternalCommand> parse_config_line(std::string_view line);
-std::vector<ExternalCommand> load_config(const std::string& file_path);
+// Parse a command pattern such as: "build <mode: debug|release> <jobs: int(1..32)>"
+std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view pattern);
+
+// Register a native handler using the concise pattern syntax.
+bool register_pattern(Command_Tree& tree,
+                      std::string_view pattern,
+                      std::string description,
+                      CommandHandler handler);
 
 void register_external(Command_Tree& tree,
                        const ExternalCommand& cmd,

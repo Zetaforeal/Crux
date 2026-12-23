@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "crux/Command_History.hpp"
@@ -15,8 +16,6 @@ namespace crux {
 
 using ConsoleSink = std::function<void(const std::string& line, bool is_error)>;
 using ConsoleClearSink = std::function<void()>;
-
-struct ExternalCommand;
 
 class App {
 public:
@@ -32,6 +31,14 @@ public:
     App& set_console_sink(ConsoleSink sink);
     App& set_console_clear_sink(ConsoleClearSink sink);
 
+    App& command(std::string_view pattern,
+                 std::string description,
+                 CommandHandler handler);
+
+    bool register_command(std::string_view pattern,
+                          std::string description,
+                          CommandHandler handler);
+
     App& bind(std::vector<std::string> path,
               std::vector<std::string> exec_argv,
               std::string description = {},
@@ -40,7 +47,8 @@ public:
 
     App& bind_native(CommandBuilder builder);
 
-    App& load_manifest(const std::string& file_path);
+    App& set_banner(std::string banner_text);
+    bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
     App& add_plugin(std::unique_ptr<UiPlugin> plugin);
     App& clear_plugins();
 
@@ -56,7 +64,6 @@ public:
 
 private:
     void register_builtins();
-    void register_bound(const ExternalCommand& cmd);
 
     std::string name_;
     Logger logger_;

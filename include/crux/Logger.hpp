@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace crux {
@@ -43,11 +44,11 @@ public:
                       std::size_t max_files = 3);
     void set_listener(LogListener listener);
 
-    void log(LogLevel level, const std::string& source, const std::string& message);
-    void debug(const std::string& source, const std::string& message);
-    void info(const std::string& source, const std::string& message);
-    void warn(const std::string& source, const std::string& message);
-    void error(const std::string& source, const std::string& message);
+    void log(LogLevel level, std::string_view source, std::string_view message);
+    void debug(std::string_view source, std::string_view message);
+    void info(std::string_view source, std::string_view message);
+    void warn(std::string_view source, std::string_view message);
+    void error(std::string_view source, std::string_view message);
 
     std::vector<LogEntry> snapshot() const;
     std::vector<LogEntry> snapshot_tail(std::size_t max_count) const;

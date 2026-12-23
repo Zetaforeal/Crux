@@ -51,17 +51,27 @@ struct ArgSpec {
     std::optional<double> double_max;
     std::vector<std::string> enum_values;
     Suggester custom_suggester;
+    std::optional<ArgValue> default_value;
+    std::string default_display;
+
+    bool is_optional() const noexcept { return default_value.has_value(); }
 };
 
 class CommandContext {
 public:
     void set(std::string_view name, ArgValue value);
+    bool try_set(std::string_view name, const ArgValue& value);
     bool has(std::string_view name) const;
 
     std::int64_t get_int(std::string_view name) const;
     double get_double(std::string_view name) const;
     bool get_bool(std::string_view name) const;
     const std::string& get_string(std::string_view name) const;
+
+    bool try_get_int(std::string_view name, std::int64_t& out) const noexcept;
+    bool try_get_double(std::string_view name, double& out) const noexcept;
+    bool try_get_bool(std::string_view name, bool& out) const noexcept;
+    const std::string* try_get_string(std::string_view name) const noexcept;
 
 private:
     StringMap<ArgValue> args_;
@@ -104,6 +114,7 @@ struct CommandNode {
     std::optional<ArgSpec> arg_spec;
     CommandHandler action;
     bool protected_node = false;
+    bool hidden_in_help = false;
     StringMap<std::unique_ptr<CommandNode>> literals;
     std::vector<std::unique_ptr<CommandNode>> arguments;
 
@@ -128,6 +139,8 @@ public:
     CommandBuilder&& desc(std::string description);
     CommandBuilder&& executes(CommandHandler handler);
     CommandBuilder&& protect(bool enabled = true);
+    CommandBuilder&& hide_in_help(bool hidden = true);
+    CommandBuilder&& with_default(ArgValue value, std::string display);
 
     std::unique_ptr<CommandNode> build();
 
@@ -149,7 +162,7 @@ CommandBuilder arg_greedy(std::string name);
 
 class Command_Tree {
 public:
-    void add(CommandBuilder builder);
+    bool add(CommandBuilder builder);
     ParseResult analyze(std::string_view input,
                         std::size_t cursor = std::string::npos) const;
     std::vector<Suggestion> suggest(std::string_view input,

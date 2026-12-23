@@ -39,6 +39,9 @@ compile_commands.json
 # --- 本地 Agent 协作规则 ---
 agents.md
 
+# --- 本地多语言测试程序 ---
+test/
+
 # --- 运行日志、调试转储与临时文件 ---
 *.log
 core

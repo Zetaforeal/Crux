@@ -3,20 +3,19 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
-#include <string_view>
+#include <memory>
 #include <variant>
+
+#include "Text_Sanitize.hpp"
 
 namespace crux {
 
 namespace {
 
-constexpr std::size_t kMaxConfigLineBytes = 4096;
-constexpr std::size_t kMaxConfigPathDepth = 32;
-constexpr std::uintmax_t kMaxConfigFileBytes = 1024 * 1024;
-constexpr std::size_t kMaxConfigLines = 1024;
+constexpr std::size_t kMaxPatternBytes = 4096;
+constexpr std::size_t kMaxPatternDepth = 32;
+constexpr std::size_t kMaxDefaultDisplayBytes = 32;
 
 std::string_view trim_sv(std::string_view s) {
     std::size_t start = 0;
@@ -81,27 +80,6 @@ std::optional<std::vector<std::string>> split_shell_words(std::string_view input
     return out;
 }
 
-std::size_t find_unquoted_pipe(std::string_view s) {
-    char quote = 0;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        const char c = s[i];
-        if (quote != 0) {
-            if (c == '\\' && quote == '"' && i + 1 < s.size()) {
-                ++i;
-            } else if (c == quote) {
-                quote = 0;
-            }
-        } else {
-            if (c == '"' || c == '\'') {
-                quote = c;
-            } else if (c == '|') {
-                return i;
-            }
-        }
-    }
-    return std::string_view::npos;
-}
-
 std::optional<std::vector<std::string_view>> split_pattern_tokens(std::string_view lhs) {
     std::vector<std::string_view> tokens;
     const std::size_t n = lhs.size();
@@ -114,18 +92,40 @@ std::optional<std::vector<std::string_view>> split_pattern_tokens(std::string_vi
         if (i >= n) break;
 
         const std::size_t start = i;
-        if (lhs[i] == '<') {
+        if (lhs[i] == '<' || lhs[i] == '[') {
+            const char open = lhs[i];
+            const char close = (open == '<') ? '>' : ']';
             ++i;
-            while (i < n && lhs[i] != '>') {
-                if (lhs[i] == '<') return std::nullopt;
-                ++i;
+            bool in_quote = false;
+            while (i < n && (in_quote || lhs[i] != close)) {
+                if (in_quote) {
+                    if (lhs[i] == '\\' && i + 1 < n) {
+                        i += 2;
+                        continue;
+                    }
+                    if (lhs[i] == '"') {
+                        in_quote = false;
+                    }
+                    ++i;
+                } else {
+                    if (lhs[i] == '"') {
+                        in_quote = true;
+                        ++i;
+                    } else if (lhs[i] == '<' || lhs[i] == '[') {
+                        return std::nullopt;
+                    } else {
+                        ++i;
+                    }
+                }
             }
-            if (i >= n || lhs[i] != '>') return std::nullopt;
+            if (in_quote || i >= n || lhs[i] != close) return std::nullopt;
             ++i;
             tokens.push_back(lhs.substr(start, i - start));
         } else {
             while (i < n && !std::isspace(static_cast<unsigned char>(lhs[i]))) {
-                if (lhs[i] == '<' || lhs[i] == '>') return std::nullopt;
+                if (lhs[i] == '<' || lhs[i] == '>' || lhs[i] == '[' || lhs[i] == ']') {
+                    return std::nullopt;
+                }
                 ++i;
             }
             tokens.push_back(lhs.substr(start, i - start));
@@ -167,76 +167,165 @@ bool parse_range(std::string_view type_str,
            lo <= hi;
 }
 
-std::optional<ArgSpec> parse_arg_slot(std::string_view slot) {
-    if (slot.size() < 3 || slot.front() != '<' || slot.back() != '>') {
+std::optional<std::string> unquote_default(std::string_view raw) {
+    raw = trim_sv(raw);
+    if (raw.empty() || raw.front() != '"') {
+        if (raw.find('"') != std::string_view::npos) {
+            return std::nullopt;
+        }
+        return std::string(raw);
+    }
+    if (raw.size() < 2 || raw.back() != '"') {
         return std::nullopt;
     }
+    std::string out;
+    out.reserve(raw.size() - 2);
+    for (std::size_t i = 1; i + 1 < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 2 < raw.size()) {
+            out.push_back(raw[++i]);
+        } else if (raw[i] == '"') {
+            return std::nullopt;
+        } else {
+            out.push_back(raw[i]);
+        }
+    }
+    return out;
+}
+
+std::optional<ArgValue> parse_default_value(const ArgSpec& spec, std::string_view raw) {
+    auto unquoted = unquote_default(raw);
+    if (!unquoted) {
+        return std::nullopt;
+    }
+    const std::string_view val_sv = *unquoted;
+
+    switch (spec.type) {
+        case ArgType::Int: {
+            std::int64_t val = 0;
+            if (!parse_int_sv(val_sv, val)) return std::nullopt;
+            if (spec.int_min && val < *spec.int_min) return std::nullopt;
+            if (spec.int_max && val > *spec.int_max) return std::nullopt;
+            return ArgValue(val);
+        }
+        case ArgType::Double: {
+            double val = 0.0;
+            if (!parse_double_sv(val_sv, val)) return std::nullopt;
+            if (spec.double_min && val < *spec.double_min) return std::nullopt;
+            if (spec.double_max && val > *spec.double_max) return std::nullopt;
+            return ArgValue(val);
+        }
+        case ArgType::Bool: {
+            if (val_sv == "true") return ArgValue(true);
+            if (val_sv == "false") return ArgValue(false);
+            return std::nullopt;
+        }
+        case ArgType::Enum: {
+            for (const auto& allowed : spec.enum_values) {
+                if (val_sv == allowed) return ArgValue(std::string(val_sv));
+            }
+            return std::nullopt;
+        }
+        case ArgType::String:
+        case ArgType::GreedyString:
+            return ArgValue(std::move(*unquoted));
+    }
+    return std::nullopt;
+}
+
+std::optional<ArgSpec> parse_arg_slot(std::string_view slot) {
+    const bool is_optional = (slot.size() >= 3 && slot.front() == '[' && slot.back() == ']');
+    const bool is_required = (slot.size() >= 3 && slot.front() == '<' && slot.back() == '>');
+    if (!is_optional && !is_required) {
+        return std::nullopt;
+    }
+
     std::string_view inner = trim_sv(slot.substr(1, slot.size() - 2));
     if (inner.empty()) return std::nullopt;
 
-    if (inner.size() > 3 && inner.ends_with("...")) {
-        std::string_view name = trim_sv(inner.substr(0, inner.size() - 3));
-        if (!is_valid_ident(name)) return std::nullopt;
-        ArgSpec spec;
-        spec.name = std::string(name);
-        spec.type = ArgType::GreedyString;
-        return spec;
-    }
-
-    const std::size_t colon = inner.find(':');
-    if (colon == std::string_view::npos) {
-        if (!is_valid_ident(inner)) return std::nullopt;
-        ArgSpec spec;
-        spec.name = std::string(inner);
-        spec.type = ArgType::String;
-        return spec;
-    }
-
-    std::string_view name = trim_sv(inner.substr(0, colon));
-    std::string_view type_str = trim_sv(inner.substr(colon + 1));
-    if (!is_valid_ident(name) || type_str.empty()) {
-        return std::nullopt;
+    std::optional<std::string_view> default_raw;
+    if (is_optional) {
+        const std::size_t eq = inner.find('=');
+        if (eq == std::string_view::npos) {
+            return std::nullopt;
+        }
+        default_raw = trim_sv(inner.substr(eq + 1));
+        inner = trim_sv(inner.substr(0, eq));
+        if (inner.empty()) return std::nullopt;
     }
 
     ArgSpec spec;
-    if (type_str == "int") {
-        spec.type = ArgType::Int;
-    } else if (std::int64_t lo = 0, hi = 0; parse_range(type_str, "int(", parse_int_sv, lo, hi)) {
-        spec.type = ArgType::Int;
-        spec.int_min = lo;
-        spec.int_max = hi;
-    } else if (type_str == "double") {
-        spec.type = ArgType::Double;
-    } else if (double lo = 0.0, hi = 0.0; parse_range(type_str, "double(", parse_double_sv, lo, hi)) {
-        spec.type = ArgType::Double;
-        spec.double_min = lo;
-        spec.double_max = hi;
-    } else if (type_str == "bool") {
-        spec.type = ArgType::Bool;
-    } else if (type_str == "string") {
-        spec.type = ArgType::String;
-    } else if (type_str.find('|') != std::string_view::npos) {
-        spec.type = ArgType::Enum;
-        StringMap<bool> seen;
-        std::size_t pos = 0;
-        while (pos <= type_str.size()) {
-            const std::size_t bar = type_str.find('|', pos);
-            std::string_view item = (bar == std::string_view::npos)
-                                        ? type_str.substr(pos)
-                                        : type_str.substr(pos, bar - pos);
-            item = trim_sv(item);
-            if (item.empty() || !seen.emplace(std::string(item), true).second) {
+    if (inner.size() > 3 && inner.ends_with("...")) {
+        std::string_view name = trim_sv(inner.substr(0, inner.size() - 3));
+        if (!is_valid_ident(name)) return std::nullopt;
+        spec.name = std::string(name);
+        spec.type = ArgType::GreedyString;
+    } else {
+        const std::size_t colon = inner.find(':');
+        if (colon == std::string_view::npos) {
+            if (!is_valid_ident(inner)) return std::nullopt;
+            spec.name = std::string(inner);
+            spec.type = ArgType::String;
+        } else {
+            std::string_view name = trim_sv(inner.substr(0, colon));
+            std::string_view type_str = trim_sv(inner.substr(colon + 1));
+            if (!is_valid_ident(name) || type_str.empty()) {
                 return std::nullopt;
             }
-            spec.enum_values.emplace_back(item);
-            if (bar == std::string_view::npos) break;
-            pos = bar + 1;
+
+            if (type_str == "int") {
+                spec.type = ArgType::Int;
+            } else if (std::int64_t lo = 0, hi = 0; parse_range(type_str, "int(", parse_int_sv, lo, hi)) {
+                spec.type = ArgType::Int;
+                spec.int_min = lo;
+                spec.int_max = hi;
+            } else if (type_str == "double") {
+                spec.type = ArgType::Double;
+            } else if (double lo = 0.0, hi = 0.0; parse_range(type_str, "double(", parse_double_sv, lo, hi)) {
+                spec.type = ArgType::Double;
+                spec.double_min = lo;
+                spec.double_max = hi;
+            } else if (type_str == "bool") {
+                spec.type = ArgType::Bool;
+            } else if (type_str == "string") {
+                spec.type = ArgType::String;
+            } else if (type_str.find('|') != std::string_view::npos) {
+                spec.type = ArgType::Enum;
+                StringMap<bool> seen;
+                std::size_t pos = 0;
+                while (pos <= type_str.size()) {
+                    const std::size_t bar = type_str.find('|', pos);
+                    std::string_view item = (bar == std::string_view::npos)
+                                                ? type_str.substr(pos)
+                                                : type_str.substr(pos, bar - pos);
+                    item = trim_sv(item);
+                    if (item.empty() || !seen.emplace(std::string(item), true).second) {
+                        return std::nullopt;
+                    }
+                    spec.enum_values.emplace_back(item);
+                    if (bar == std::string_view::npos) break;
+                    pos = bar + 1;
+                }
+            } else {
+                return std::nullopt;
+            }
+            spec.name = std::string(name);
         }
-    } else {
-        return std::nullopt;
     }
 
-    spec.name = std::string(name);
+    if (default_raw) {
+        auto parsed_def = parse_default_value(spec, *default_raw);
+        if (!parsed_def) {
+            return std::nullopt;
+        }
+        spec.default_value = std::move(*parsed_def);
+        std::string disp = detail::sanitize_text(*default_raw, /*newline_to_space=*/true, /*keep_tab=*/false);
+        if (disp.size() > kMaxDefaultDisplayBytes) {
+            disp.resize(kMaxDefaultDisplayBytes);
+            disp += "...";
+        }
+        spec.default_display = std::move(disp);
+    }
+
     return spec;
 }
 
@@ -252,7 +341,6 @@ struct CompiledArg {
     bool is_static() const noexcept { return parts.empty(); }
 };
 
-// Single-pass O(S) placeholder scanner/compiler shared by validation and registration.
 std::optional<CompiledArg> compile_arg_template(std::string_view tmpl,
                                                 const StringMap<ArgType>& declared_types) {
     CompiledArg compiled;
@@ -281,7 +369,6 @@ std::optional<CompiledArg> compile_arg_template(std::string_view tmpl,
             break;
         }
 
-        // If another '{' appears before '}', treat up to it as literal so the inner placeholder is checked.
         const std::size_t nested = tmpl.find('{', brace + 1);
         if (nested != std::string_view::npos && nested < close) {
             append_literal(tmpl.substr(pos, nested - pos));
@@ -357,69 +444,43 @@ CommandBuilder make_segment_builder(const PatternSegment& seg) {
         return literal(seg.literal);
     }
     const ArgSpec& spec = *seg.arg;
-    switch (spec.type) {
-        case ArgType::Int:          return arg_int(spec.name, spec.int_min, spec.int_max);
-        case ArgType::Double:       return arg_double(spec.name, spec.double_min, spec.double_max);
-        case ArgType::Bool:         return arg_bool(spec.name);
-        case ArgType::String:       return arg_string(spec.name, spec.custom_suggester);
-        case ArgType::Enum:         return arg_enum(spec.name, spec.enum_values);
-        case ArgType::GreedyString: return arg_greedy(spec.name);
+    CommandBuilder b = [&]() {
+        switch (spec.type) {
+            case ArgType::Int:          return arg_int(spec.name, spec.int_min, spec.int_max);
+            case ArgType::Double:       return arg_double(spec.name, spec.double_min, spec.double_max);
+            case ArgType::Bool:         return arg_bool(spec.name);
+            case ArgType::String:       return arg_string(spec.name, spec.custom_suggester);
+            case ArgType::Enum:         return arg_enum(spec.name, spec.enum_values);
+            case ArgType::GreedyString: return arg_greedy(spec.name);
+        }
+        return arg_string(spec.name);
+    }();
+    if (spec.is_optional()) {
+        b.with_default(*spec.default_value, spec.default_display);
     }
-    return arg_string(spec.name);
+    return b;
 }
 
 } // namespace
 
-bool ExternalCommand::has_schema() const noexcept {
-    for (const auto& seg : segments) {
-        if (seg.is_argument()) return true;
-    }
-    return false;
-}
-
-std::optional<ExternalCommand> parse_config_line(std::string_view raw_line) {
-    if (raw_line.size() > kMaxConfigLineBytes) {
+std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view pattern) {
+    if (pattern.size() > kMaxPatternBytes) {
         return std::nullopt;
     }
-    std::string_view line = trim_sv(raw_line);
-    if (line.empty() || line[0] == '#') {
+    auto raw_tokens = split_pattern_tokens(trim_sv(pattern));
+    if (!raw_tokens || raw_tokens->empty() || raw_tokens->size() > kMaxPatternDepth) {
         return std::nullopt;
     }
 
-    const std::size_t eq = line.find('=');
-    if (eq == std::string_view::npos) {
-        return std::nullopt;
-    }
+    std::vector<PatternSegment> segments;
+    segments.reserve(raw_tokens->size());
+    StringMap<bool> declared_names;
+    bool seen_optional = false;
 
-    std::string_view lhs = trim_sv(line.substr(0, eq));
-    std::string_view rhs = trim_sv(line.substr(eq + 1));
-
-    std::string desc;
-    if (std::size_t pipe_pos = find_unquoted_pipe(rhs); pipe_pos != std::string_view::npos) {
-        desc = std::string(trim_sv(rhs.substr(pipe_pos + 1)));
-        rhs = trim_sv(rhs.substr(0, pipe_pos));
-    }
-
-    auto raw_tokens = split_pattern_tokens(lhs);
-    if (!raw_tokens || raw_tokens->empty() || raw_tokens->size() > kMaxConfigPathDepth) {
-        return std::nullopt;
-    }
-
-    auto parsed_argv = split_shell_words(rhs);
-    if (!parsed_argv || parsed_argv->empty() || !is_safe_program_name((*parsed_argv)[0])) {
-        return std::nullopt;
-    }
-
-    ExternalCommand cmd;
-    cmd.exec_argv = std::move(*parsed_argv);
-    cmd.description = std::move(desc);
-    cmd.segments.reserve(raw_tokens->size());
-
-    StringMap<ArgType> declared_types;
     for (std::size_t i = 0; i < raw_tokens->size(); ++i) {
         std::string_view tok = (*raw_tokens)[i];
         PatternSegment seg;
-        if (tok.front() == '<') {
+        if (tok.front() == '<' || tok.front() == '[') {
             if (i == 0) {
                 return std::nullopt;
             }
@@ -427,62 +488,99 @@ std::optional<ExternalCommand> parse_config_line(std::string_view raw_line) {
             if (!parsed) {
                 return std::nullopt;
             }
+            if (parsed->is_optional()) {
+                seen_optional = true;
+            } else if (seen_optional) {
+                return std::nullopt;
+            }
             if (parsed->type == ArgType::GreedyString && i + 1 != raw_tokens->size()) {
                 return std::nullopt;
             }
-            if (!declared_types.emplace(parsed->name, parsed->type).second) {
+            if (!declared_names.emplace(parsed->name, true).second) {
                 return std::nullopt;
             }
             seg.arg = std::move(*parsed);
         } else {
-            seg.literal = std::string(tok);
-        }
-        cmd.segments.push_back(std::move(seg));
-    }
-
-    if (!declared_types.empty()) {
-        for (std::size_t i = 1; i < cmd.exec_argv.size(); ++i) {
-            if (!compile_arg_template(cmd.exec_argv[i], declared_types)) {
+            if (seen_optional) {
                 return std::nullopt;
             }
+            seg.literal = std::string(tok);
         }
-        cmd.allow_args = false;
+        segments.push_back(std::move(seg));
     }
-
-    return cmd;
+    return segments;
 }
 
-std::vector<ExternalCommand> load_config(const std::string& file_path) {
-    std::vector<ExternalCommand> cmds;
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(file_path, ec) || ec) {
-        return cmds;
+bool register_pattern(Command_Tree& tree,
+                      std::string_view pattern,
+                      std::string description,
+                      CommandHandler handler) {
+    if (!handler) {
+        return false;
     }
-    const std::uintmax_t size = std::filesystem::file_size(file_path, ec);
-    if (ec || size > kMaxConfigFileBytes) {
-        return cmds;
-    }
-
-    std::ifstream ifs(file_path);
-    if (!ifs.is_open()) {
-        return cmds;
+    auto segments = parse_pattern(pattern);
+    if (!segments) {
+        return false;
     }
 
-    std::string line;
-    std::size_t line_count = 0;
-    while (line_count < kMaxConfigLines && std::getline(ifs, line)) {
-        ++line_count;
-        if (auto cmd = parse_config_line(line)) {
-            cmds.push_back(std::move(*cmd));
+    // Collect all optional defaults once in O(K) and share across optional stop nodes.
+    struct DefaultEntry {
+        std::size_t seg_idx;
+        std::string name;
+        ArgValue value;
+    };
+    std::vector<DefaultEntry> opt_entries;
+    for (std::size_t i = 0; i < segments->size(); ++i) {
+        const auto& seg = (*segments)[i];
+        if (seg.is_argument() && seg.arg->is_optional()) {
+            opt_entries.push_back(DefaultEntry{i, seg.arg->name, *seg.arg->default_value});
         }
     }
-    return cmds;
+
+    const std::size_t last = segments->size() - 1;
+    if (opt_entries.empty()) {
+        CommandBuilder node = make_segment_builder((*segments)[last])
+            .desc(std::move(description))
+            .executes(std::move(handler));
+        for (std::size_t i = last; i-- > 0;) {
+            node = make_segment_builder((*segments)[i]).then(std::move(node));
+        }
+        return tree.add(std::move(node));
+    }
+
+    auto shared_handler = std::make_shared<CommandHandler>(std::move(handler));
+    auto shared_defaults = std::make_shared<std::vector<DefaultEntry>>(std::move(opt_entries));
+
+    CommandBuilder node = make_segment_builder((*segments)[last])
+        .desc(std::move(description))
+        .executes([shared_handler](const CommandContext& ctx) { (*shared_handler)(ctx); });
+
+    for (std::size_t i = last; i-- > 0;) {
+        CommandBuilder parent = make_segment_builder((*segments)[i]);
+        const auto& next_seg = (*segments)[i + 1];
+        if (next_seg.is_argument() && next_seg.arg->is_optional()) {
+            parent.hide_in_help(true)
+                  .executes([shared_handler, shared_defaults, i](const CommandContext& ctx) {
+                      CommandContext filled = ctx;
+                      for (const auto& entry : *shared_defaults) {
+                          if (entry.seg_idx > i) {
+                              filled.try_set(entry.name, entry.value);
+                          }
+                      }
+                      (*shared_handler)(filled);
+                  });
+        }
+        parent.then(std::move(node));
+        node = std::move(parent);
+    }
+
+    return tree.add(std::move(node));
 }
 
 void register_external(Command_Tree& tree,
                        const ExternalCommand& cmd,
                        const OutputSink& sink) {
-    if (cmd.segments.empty() || cmd.segments.size() > kMaxConfigPathDepth ||
+    if (cmd.segments.empty() || cmd.segments.size() > kMaxPatternDepth ||
         cmd.exec_argv.empty() || !is_safe_program_name(cmd.exec_argv[0])) {
         return;
     }

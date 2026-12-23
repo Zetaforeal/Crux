@@ -50,7 +50,7 @@ std::string now_timestamp() {
 struct Logger::Impl {
     mutable std::mutex mutex;
     std::size_t max_entries = 4096;
-    LogLevel min_level = LogLevel::Info;
+    std::atomic<LogLevel> min_level{LogLevel::Info};
     std::deque<LogEntry> entries;
     LogListener listener;
     std::atomic<std::uint64_t> revision{0};
@@ -83,16 +83,15 @@ Logger::Logger(std::size_t max_entries)
 Logger::~Logger() = default;
 
 void Logger::set_min_level(LogLevel level) {
+    impl_->min_level.store(level, std::memory_order_release);
     std::lock_guard lock(impl_->mutex);
-    impl_->min_level = level;
     if (impl_->file_logger) {
         impl_->file_logger->set_level(to_spdlog_level(level));
     }
 }
 
 LogLevel Logger::min_level() const {
-    std::lock_guard lock(impl_->mutex);
-    return impl_->min_level;
+    return impl_->min_level.load(std::memory_order_acquire);
 }
 
 bool Logger::set_log_file(const std::string& path,
@@ -120,7 +119,7 @@ bool Logger::set_log_file(const std::string& path,
             std::move(sink),
             impl_->thread_pool,
             spdlog::async_overflow_policy::block);
-        impl_->file_logger->set_level(to_spdlog_level(impl_->min_level));
+        impl_->file_logger->set_level(to_spdlog_level(impl_->min_level.load(std::memory_order_acquire)));
         impl_->file_logger->flush_on(spdlog::level::err);
         return true;
     } catch (const spdlog::spdlog_ex&) {
@@ -134,30 +133,38 @@ void Logger::set_listener(LogListener listener) {
     impl_->listener = std::move(listener);
 }
 
-void Logger::log(LogLevel level, const std::string& source, const std::string& message) {
+void Logger::log(LogLevel level, std::string_view source, std::string_view message) {
+    if (static_cast<int>(level) < static_cast<int>(impl_->min_level.load(std::memory_order_acquire))) {
+        return;
+    }
+
     LogEntry entry;
+    entry.timestamp = now_timestamp();
+    entry.level = level;
+    entry.source = detail::sanitize_text(source, /*newline_to_space=*/true, /*keep_tab=*/false);
+    entry.message = detail::sanitize_text(message, /*newline_to_space=*/true, /*keep_tab=*/false);
+
     LogListener listener_copy;
     std::shared_ptr<spdlog::async_logger> file_logger_copy;
 
     {
         std::lock_guard lock(impl_->mutex);
-        if (static_cast<int>(level) < static_cast<int>(impl_->min_level)) {
+        if (static_cast<int>(level) < static_cast<int>(impl_->min_level.load(std::memory_order_relaxed))) {
             return;
         }
 
-        entry.timestamp = now_timestamp();
-        entry.level = level;
-        entry.source = detail::sanitize_text(source, /*newline_to_space=*/true, /*keep_tab=*/false);
-        entry.message = detail::sanitize_text(message, /*newline_to_space=*/true, /*keep_tab=*/false);
+        listener_copy = impl_->listener;
+        file_logger_copy = impl_->file_logger;
 
-        impl_->entries.push_back(entry);
+        if (!listener_copy && !file_logger_copy) {
+            impl_->entries.push_back(std::move(entry));
+        } else {
+            impl_->entries.push_back(entry);
+        }
         if (impl_->entries.size() > impl_->max_entries) {
             impl_->entries.pop_front();
         }
         impl_->revision.fetch_add(1, std::memory_order_relaxed);
-
-        listener_copy = impl_->listener;
-        file_logger_copy = impl_->file_logger;
     }
 
     if (file_logger_copy) {
@@ -169,19 +176,19 @@ void Logger::log(LogLevel level, const std::string& source, const std::string& m
     }
 }
 
-void Logger::debug(const std::string& source, const std::string& message) {
+void Logger::debug(std::string_view source, std::string_view message) {
     log(LogLevel::Debug, source, message);
 }
 
-void Logger::info(const std::string& source, const std::string& message) {
+void Logger::info(std::string_view source, std::string_view message) {
     log(LogLevel::Info, source, message);
 }
 
-void Logger::warn(const std::string& source, const std::string& message) {
+void Logger::warn(std::string_view source, std::string_view message) {
     log(LogLevel::Warn, source, message);
 }
 
-void Logger::error(const std::string& source, const std::string& message) {
+void Logger::error(std::string_view source, std::string_view message) {
     log(LogLevel::Error, source, message);
 }
 
