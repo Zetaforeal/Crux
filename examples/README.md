@@ -19,10 +19,16 @@ cmake --build build --target crux example_ping_cpp example_ping_c
   ```bash
   ./build/example_ping_c
   ```
-- **Python 3 (zero-dependency `ctypes` via `libcrux.so`)**:
+- **Python 3 (pre-built wheel — no CMake required)**:
   ```bash
+  # Linux (x86_64)
+  pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-linux_x86_64.whl
+  # macOS (Apple Silicon / arm64)
+  pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-macosx_11_0_arm64.whl
+
   python3 examples/python/ping.py
   ```
+  *(Or run directly from a source checkout after building target `crux`.)*
 
 ## Try Inside the TUI
 

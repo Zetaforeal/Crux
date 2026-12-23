@@ -114,7 +114,7 @@ include(FetchContent)
 FetchContent_Declare(
     crux
     GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
-    GIT_TAG        v0.1.0
+    GIT_TAG        v0.2.2
     GIT_SHALLOW    TRUE
 )
 set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -126,9 +126,9 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 *（也可以将仓库作为子模块放入项目，通过 `add_subdirectory(third_party/Crux)` 后链接 `crux_core`。）*
 
-### C11（链接动态库 `libcrux.so`）
+### C11（链接动态库 `libcrux.so` / `libcrux.dylib`）
 
-先编译出共享库：
+直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.2.2-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -139,30 +139,34 @@ cmake --build build --target crux
 
 ```bash
 gcc -std=c11 main.c \
-  -I/path/to/Crux/include \
-  -L/path/to/Crux/build -lcrux \
-  -Wl,-rpath,/path/to/Crux/build \
+  -I/path/to/crux/include \
+  -L/path/to/crux/lib -lcrux \
+  -Wl,-rpath,/path/to/crux/lib \
   -o my_app
 ```
 
-### Python 3（零依赖 `ctypes` 绑定）
+### Python 3（预编译 Wheel，零依赖开箱即用）
 
-1. 先编译出 `libcrux.so`（`cmake --build build --target crux`）。
-2. 将 `bindings/python` 加入 `PYTHONPATH`（或直接复制 `bindings/python/crux.py` 到你的项目中）。
-3. 通过环境变量 `CRUX_LIB` 或参数 `lib_path` 指定动态库路径：
+直接安装内嵌 `libcrux` 动态库的自包含 `.whl` 包（无需安装 CMake 或编译器）：
 
 ```bash
-PYTHONPATH=/path/to/Crux/bindings/python \
-CRUX_LIB=/path/to/Crux/build/libcrux.so \
-python3 my_app.py
+# Linux (x86_64)
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-linux_x86_64.whl
+
+# macOS (Apple Silicon / arm64)
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-macosx_11_0_arm64.whl
 ```
 
-或在 Python 代码中显式指定：
+安装完成后直接 `import crux` 即可使用：
 
 ```python
-with crux.App("MyApp", lib_path="/path/to/libcrux.so") as app:
+import crux
+
+with crux.App("MyApp") as app:
     ...
 ```
+
+*（如从源码仓库本地开发调试，编译目标 `crux` 后通过 `PYTHONPATH=bindings/python` 与 `CRUX_LIB=/path/to/libcrux.{so,dylib}` 即可运行。）*
 
 ## Pattern 语法
 

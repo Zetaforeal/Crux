@@ -113,7 +113,7 @@ include(FetchContent)
 FetchContent_Declare(
     crux
     GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
-    GIT_TAG        v0.1.0
+    GIT_TAG        v0.2.2
     GIT_SHALLOW    TRUE
 )
 set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -125,9 +125,9 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 *(You can also vendor the repository and use `add_subdirectory(third_party/Crux)` + `target_link_libraries(my_app PRIVATE crux_core)`.)*
 
-### C11 (`libcrux.so` Shared Library)
+### C11 (`libcrux.so` / `libcrux.dylib` Shared Library)
 
-Build the shared library first:
+Download a pre-built archive (`crux-v0.2.2-{linux-x86_64,macos-arm64}.tar.gz`) from [GitHub Releases](https://github.com/Zetaforeal/Crux/releases), or build from source:
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -138,30 +138,34 @@ Then include `crux/crux_c.h` and link against `libcrux`:
 
 ```bash
 gcc -std=c11 main.c \
-  -I/path/to/Crux/include \
-  -L/path/to/Crux/build -lcrux \
-  -Wl,-rpath,/path/to/Crux/build \
+  -I/path/to/crux/include \
+  -L/path/to/crux/lib -lcrux \
+  -Wl,-rpath,/path/to/crux/lib \
   -o my_app
 ```
 
-### Python 3 (Zero-Dependency `ctypes`)
+### Python 3 (Pre-Built Wheel, Zero Dependencies)
 
-1. Build `libcrux.so` (`cmake --build build --target crux`).
-2. Add `bindings/python` to `PYTHONPATH` (or copy `bindings/python/crux.py` into your project).
-3. Point Crux to the shared library via `CRUX_LIB` or `lib_path`:
+Install the self-contained wheel (bundles `libcrux` — no CMake or compiler required):
 
 ```bash
-PYTHONPATH=/path/to/Crux/bindings/python \
-CRUX_LIB=/path/to/Crux/build/libcrux.so \
-python3 my_app.py
+# Linux (x86_64)
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-linux_x86_64.whl
+
+# macOS (Apple Silicon / arm64)
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.2.2/crux_tui-0.2.2-py3-none-macosx_11_0_arm64.whl
 ```
 
-Or pass it directly in Python:
+Then import directly:
 
 ```python
-with crux.App("MyApp", lib_path="/path/to/libcrux.so") as app:
+import crux
+
+with crux.App("MyApp") as app:
     ...
 ```
+
+*(For local source development without installing the wheel, build target `crux` and set `PYTHONPATH=bindings/python` and `CRUX_LIB=/path/to/libcrux.{so,dylib}`.)*
 
 ## Pattern Syntax
 

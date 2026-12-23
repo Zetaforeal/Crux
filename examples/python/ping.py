@@ -2,9 +2,12 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
-
-import crux
+try:
+    import crux
+except ModuleNotFoundError:
+    # Fallback for running directly from a source checkout without installing the wheel.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "python"))
+    import crux
 
 
 def main() -> int:

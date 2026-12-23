@@ -105,6 +105,7 @@ def build_wheel(version: str, platform_tag: str, lib_path: Path, out_dir: Path) 
             record_rows.append((arcname, f"sha256={_sha256_b64(hasher.digest())}", str(size)))
 
         write_file("crux/__init__.py", binding_src, 0o644)
+        write_bytes("crux/py.typed", b"", 0o644)
         write_file(f"crux/_libs/{lib_path.name}", lib_path, 0o755)
         write_bytes(f"{dist_info}/METADATA", metadata, 0o644)
         write_bytes(f"{dist_info}/WHEEL", wheel_meta, 0o644)
