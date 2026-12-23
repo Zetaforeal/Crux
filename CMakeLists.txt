@@ -25,6 +25,7 @@ FetchContent_MakeAvailable(spdlog ftxui)
 add_library(crux_core
     src/App.cpp
     src/Ascii_Art.cpp
+    src/Command_History.cpp
     src/Command_Tree.cpp
     src/Logger.cpp
     src/Process_Runner.cpp

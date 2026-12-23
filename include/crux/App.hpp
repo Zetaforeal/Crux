@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "crux/Command_History.hpp"
 #include "crux/Command_Tree.hpp"
 #include "crux/Logger.hpp"
 #include "crux/Ui_Plugin.hpp"
@@ -26,6 +27,7 @@ public:
     App& operator=(App&&) = delete;
 
     App& set_log_file(const std::string& path);
+    App& set_history_file(const std::string& path);
     App& set_console_sink(ConsoleSink sink);
 
     App& bind(std::vector<std::string> path,
@@ -45,6 +47,7 @@ public:
 
     Logger& logger() { return logger_; }
     Command_Tree& commands() { return tree_; }
+    Command_History& history() { return history_; }
 
     int run();
 
@@ -55,6 +58,8 @@ private:
     std::string name_;
     Logger logger_;
     Command_Tree tree_;
+    Command_History history_;
+    std::string history_file_;
     ConsoleSink console_sink_;
     std::vector<std::unique_ptr<UiPlugin>> plugins_;
     std::atomic<bool> running_{false};

@@ -474,16 +474,66 @@ int run_tui(const TuiHooks& hooks) {
             scroll_offset = (scroll_offset > kScrollStep) ? (scroll_offset - kScrollStep) : 0;
             return true;
         }
+        auto has_insertable_suggestions = [&]() -> bool {
+            if (input.empty()) return false;
+            const ParseResult& analysis = get_analysis();
+            for (const auto& s : analysis.suggestions) {
+                if (s.insertable) return true;
+            }
+            return false;
+        };
+
+        if (event == Event::Escape) {
+            if (completion.is_active()) {
+                completion.reset();
+                return true;
+            }
+            if (hooks.history && hooks.history->is_navigating()) {
+                hooks.history->reset_cursor();
+                return true;
+            }
+            return false;
+        }
+        if (event == Event::ArrowUp || event == Event::ArrowDown) {
+            const bool is_up = (event == Event::ArrowUp);
+            const bool history_active = hooks.history && hooks.history->is_navigating();
+
+            // 1. Active completion or visible autocomplete popup (when not browsing history):
+            //    Up/Down cycles suggestions just like Minecraft.
+            if (completion.is_active() || (!history_active && has_insertable_suggestions())) {
+                if (hooks.history) hooks.history->reset_cursor();
+                if (is_up) {
+                    completion.tab_prev(*hooks.tree, input, cursor);
+                } else {
+                    completion.tab_next(*hooks.tree, input, cursor);
+                }
+                return true;
+            }
+
+            // 2. Otherwise, Up/Down navigates command history (Fish-style prefix + draft).
+            if (hooks.history) {
+                auto entry = is_up ? hooks.history->prev(input) : hooks.history->next();
+                if (entry) {
+                    completion.reset();
+                    input = std::move(*entry);
+                    cursor = input.size();
+                }
+            }
+            return true;
+        }
         if (event == Event::Tab) {
+            if (hooks.history) hooks.history->reset_cursor();
             completion.tab_next(*hooks.tree, input, cursor);
             return true;
         }
         if (event == Event::TabReverse) {
+            if (hooks.history) hooks.history->reset_cursor();
             completion.tab_prev(*hooks.tree, input, cursor);
             return true;
         }
         if (event == Event::Return) {
             completion.reset();
+            if (hooks.history) hooks.history->reset_cursor();
             std::string cmd = input;
             input.clear();
             cursor = 0;
@@ -511,6 +561,7 @@ int run_tui(const TuiHooks& hooks) {
         }
         if (handle_edit_event(event, input, cursor)) {
             completion.reset();
+            if (hooks.history) hooks.history->reset_cursor();
             return true;
         }
         return false;

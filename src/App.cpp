@@ -52,6 +52,14 @@ App& App::set_log_file(const std::string& path) {
     return *this;
 }
 
+App& App::set_history_file(const std::string& path) {
+    history_file_ = path;
+    if (!path.empty()) {
+        history_.load(path);
+    }
+    return *this;
+}
+
 App& App::set_console_sink(ConsoleSink sink) {
     if (sink) {
         console_sink_ = std::move(sink);
@@ -184,6 +192,27 @@ void App::register_builtins() {
                     print("Log level set to " + lvl);
                 }))));
 
+    tree_.add(literal("history")
+        .protect()
+        .desc("Show recent command history")
+        .executes([this](const CommandContext&) {
+            auto entries = history_.snapshot();
+            if (entries.empty()) {
+                print("(no command history)");
+                return;
+            }
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                print("  " + std::to_string(i + 1) + "  " + entries[i]);
+            }
+        })
+        .then(literal("clear")
+            .protect()
+            .desc("Clear command history")
+            .executes([this](const CommandContext&) {
+                history_.clear();
+                print("Command history cleared.");
+            })));
+
     tree_.add(literal("quit")
         .protect()
         .desc("Exit application")
@@ -197,6 +226,7 @@ int App::run() {
     logger_.info(name_, "Application started");
 
     auto execute_line = [this](const std::string& line) -> bool {
+        history_.push(line);
         logger_.info(name_, "exec: " + line);
         try {
             auto res = tree_.execute_command(line);
@@ -224,6 +254,7 @@ int App::run() {
         TuiHooks hooks{
             .app_name = name_,
             .tree = &tree_,
+            .history = &history_,
             .logger = &logger_,
             .plugins = &plugins_,
             .on_execute = execute_line,
@@ -243,6 +274,12 @@ int App::run() {
                 continue;
             }
             execute_line(line);
+        }
+    }
+
+    if (!history_file_.empty()) {
+        if (!history_.save(history_file_)) {
+            logger_.warn(name_, "Failed to save history file: " + history_file_);
         }
     }
 
