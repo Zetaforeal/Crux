@@ -4,9 +4,9 @@ Thanks for considering contributing to Crux. Keep changes focused, clean, and ve
 
 ## AI-Assisted Contributions Policy
 
-**No AI slop.** We welcome carefully verified, human-reviewed AI-assisted code, but we reject bulk-generated, unreviewed, or low-effort PRs submitted just to farm green contribution squares.
+**No AI slop.** For core C++20/C11 code (`src/`, `include/`), we welcome carefully verified, human-reviewed AI-assisted code, but we reject bulk-generated, unreviewed, or low-effort PRs submitted just to farm green contribution squares. Before opening a core PR, you must understand every line in your diff, verify it locally, and be able to explain the design decisions during review.
 
-Before opening a PR, you must understand every line in your diff, verify it locally, and be able to explain the design decisions during review.
+**Exception for New Language Bindings:** Because wrapping Crux's frozen C11 ABI (`include/crux/crux_c.h`) is mechanical, **pure AI-generated or heavily AI-assisted PRs are accepted for new language bindings** (`bindings/<lang>/`), **provided they strictly follow [BINDING_SPEC.md](BINDING_SPEC.md)** — including full ABI coverage, automated tests, a runnable example, green Linux & macOS CI, and all three mandatory audits (Performance, Security & Concurrency, Conciseness).
 
 ## Development & Build
 
