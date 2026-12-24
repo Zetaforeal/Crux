@@ -21,7 +21,7 @@ All bindings MUST link against the public C11 ABI declared in [`include/crux/cru
 
 Reference implementation: [`bindings/python/crux.py`](../bindings/python/crux.py).
 
-A complete binding must cover all **24** exported `crux_*` symbols:
+A complete binding must cover all **28** exported `crux_*` symbols:
 
 | Category | C11 Symbols |
 | :--- | :--- |
@@ -32,6 +32,7 @@ A complete binding must cover all **24** exported `crux_*` symbols:
 | **Context Getters** | `crux_ctx_has`, `crux_ctx_get_int`, `crux_ctx_get_double`, `crux_ctx_get_bool`, `crux_ctx_get_string` |
 | **Output & Logging** | `crux_app_print`, `crux_app_print_error`, `crux_app_clear`, `crux_app_log` |
 | **Status & Progress** | `crux_app_set_status`, `crux_app_clear_status`, `crux_app_set_progress`, `crux_app_clear_progress` |
+| **Interactive & Hotkeys** | `crux_app_prompt`, `crux_app_pick`, `crux_app_on_interrupt`, `crux_app_bind_key` |
 
 ### Directory Layout
 
@@ -46,7 +47,7 @@ A complete binding must cover all **24** exported `crux_*` symbols:
 Every binding MUST enforce the following invariants:
 
 1. **Exception / Panic Isolation Across `extern "C"`**
-   - Unwinding a host-language exception or panic across the C ABI boundary (`crux_cmd_cb` or `crux_user_data_dtor`) is **undefined behavior**.
+   - Unwinding a host-language exception or panic across the C ABI boundary (`crux_cmd_cb`, `crux_interrupt_cb`, `crux_key_cb`, or `crux_user_data_dtor`) is **undefined behavior**.
    - Catch all throwables/panics inside the FFI trampoline, report them safely (e.g., via `crux_app_print_error` or stderr), and return normally to C.
 
 2. **`Context` Lifetime & Borrowed String Safety**
@@ -58,7 +59,7 @@ Every binding MUST enforce the following invariants:
 3. **Ownership, GC Pinning & `dtor` Semantics**
    - Keep registered callback closures/trampolines rooted/pinned for the lifetime of the `App` so the garbage collector cannot move or collect them while C holds pointers.
    - Avoid reference cycles that prevent cleanup (e.g., hold a weak reference to `App` inside callback wrappers).
-   - `crux_app_command_ex` invokes `dtor(user_data)` on `crux_app_destroy` **only if registration returns `true`**. If it returns `false`, the binding MUST release `user_data` itself.
+   - `crux_app_command_ex`, `crux_app_on_interrupt`, and `crux_app_bind_key` invoke `dtor(user_data)` on `crux_app_destroy` **only if registration returns `true`**. If they return `false`, the binding MUST release `user_data` itself.
 
 4. **Embedded NUL Byte Rejection**
    - C strings are NUL-terminated. Reject any string argument containing `\0` with a clean host-language error instead of silently truncating it.
@@ -66,7 +67,8 @@ Every binding MUST enforce the following invariants:
 5. **Thread Safety & Lifecycle Guards**
    - `crux_app_run` blocks the calling thread; `crux_app_stop`, `crux_app_print`, `crux_app_print_error`, `crux_app_clear`, `crux_app_log`, `crux_app_set_status`, `crux_app_clear_status`, `crux_app_set_progress`, and `crux_app_clear_progress` are thread-safe and may be called concurrently from background threads while `run()` is active.
    - Guard against double-close, use-after-close, and destroying `App` while `run()` is still executing (defer destruction until `run()` returns, or reject safely).
-   - Configuration (`set_log_file`, `set_history_file`, `set_banner`, `command*`) must only be called before `run()`.
+   - Configuration (`set_log_file`, `set_history_file`, `set_banner`, `command*`, `on_interrupt`, `bind_key`) must only be called before `run()`.
+   - `prompt` / `prompt_secret` / `pick` are blocking calls intended for command callbacks (never hotkey/interrupt callbacks) and must synchronize against `close()`/`destroy()` via in-flight tracking.
 
 6. **Safe Library Discovery**
    - Support locating `libcrux.so` / `libcrux.dylib` via an explicit path, `CRUX_LIB_PATH`, or bundled package directory.
@@ -91,6 +93,7 @@ Must run headlessly (piped stdin, no TTY required) and verify:
 - Embedded `\0` byte in command patterns, arguments, or output is rejected cleanly
 - Cross-thread `app.stop()` wakes a blocked non-TTY `app.run()` promptly
 - Cross-thread `print` / `log` / `set_status` / `set_progress` calls during `app.run()` do not race or crash
+- Interactive `prompt` / `prompt_secret` / `pick` over piped stdin, plus `on_interrupt` and `bind_key` registration & validation
 - **CI**: Both **Linux (`x86_64`)** and **macOS (`arm64`)** jobs in `.github/workflows/ci.yml` pass with zero warnings.
 
 ---
@@ -105,8 +108,8 @@ Before opening a PR, the contributor (or their AI agent) MUST run and verify all
 - [ ] **Zero unnecessary dependencies**: rely on the language's standard FFI/stdlib whenever possible.
 
 ### Audit 2: Security & Concurrency Audit
-- [ ] **No unwind across FFI**: all exceptions/panics are caught before returning to C (`crux_cmd_cb` and `dtor`).
-- [ ] **No UAF / memory leaks**: `Context` cannot outlive the callback; failed `crux_app_command_ex` frees `user_data`; no GC premature collection or reference cycles.
+- [ ] **No unwind across FFI**: all exceptions/panics are caught before returning to C (`crux_cmd_cb`, `crux_interrupt_cb`, `crux_key_cb`, and `dtor`).
+- [ ] **No UAF / memory leaks**: `Context` cannot outlive the callback; failed `crux_app_command_ex` / `crux_app_on_interrupt` / `crux_app_bind_key` frees `user_data`; no GC premature collection or reference cycles; `prompt` / `pick` cannot race with `close()`.
 - [ ] **Input & path safety**: embedded NUL bytes rejected; shared-library loading rejects unexpected symlinks/invalid paths.
 - [ ] **Concurrency safety**: calling `stop()`, `print()`, `print_error()`, `clear()`, `log()`, `set_status()`, `clear_status()`, `set_progress()`, or `clear_progress()` from another thread during `run()` is race-free; `close()`/`destroy()` cannot race with an active `run()`.
 

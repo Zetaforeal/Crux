@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <limits>
 #include <cstdio>
 #include <cstdlib>
@@ -329,6 +330,55 @@ int main() {
         });
         t1.join();
         t2.join();
+    }
+
+    // 9. Interactive multi-step prompt/prompt_secret/pick & hotkey/interrupt registration.
+    {
+        crux::App app("InteractiveTest");
+        std::string err;
+        CRUX_CHECK(!app.prompt("NotRunning").has_value());
+        CRUX_CHECK(app.set_interrupt_handler([] { return true; }, &err));
+        CRUX_CHECK(app.bind_key("ESC", [] {}, &err));
+        CRUX_CHECK(app.bind_key("ctrl+k", [] {}, &err));
+        CRUX_CHECK(app.bind_key("F2", [] {}, &err));
+        CRUX_CHECK(!app.bind_key("ctrl+c", [] {}, &err));
+        CRUX_CHECK(err.find("on_interrupt") != std::string::npos);
+        CRUX_CHECK(!app.bind_key("f99", [] {}, &err));
+
+        std::string got_user;
+        std::string got_pass;
+        std::optional<std::size_t> got_pick;
+        std::optional<std::size_t> got_cancel;
+
+        app.command("wizard", "Run multi-step wizard", [&](const crux::CommandContext&) {
+            if (auto u = app.prompt("User", "name")) got_user = *u;
+            if (auto p = app.prompt_secret("Pass", "secret")) got_pass = *p;
+            got_pick = app.pick("Choose site", {"T1001", "T1005"});
+            got_cancel = app.pick("Cancel me", {"A", "B"});
+            app.stop();
+        });
+
+        int pfd[2]{-1, -1};
+        CRUX_CHECK(::pipe(pfd) == 0);
+        const char* script = "wizard\nalice\ns3cr3t\n2\n\n";
+        CRUX_CHECK(::write(pfd[1], script, std::strlen(script)) ==
+                   static_cast<ssize_t>(std::strlen(script)));
+        ::close(pfd[1]);
+
+        int saved_stdin = ::dup(STDIN_FILENO);
+        CRUX_CHECK(saved_stdin >= 0);
+        CRUX_CHECK(::dup2(pfd[0], STDIN_FILENO) >= 0);
+        ::close(pfd[0]);
+
+        CRUX_CHECK(app.run() == 0);
+
+        ::dup2(saved_stdin, STDIN_FILENO);
+        ::close(saved_stdin);
+
+        CRUX_CHECK(got_user == "alice");
+        CRUX_CHECK(got_pass == "s3cr3t");
+        CRUX_CHECK(got_pick.has_value() && *got_pick == 1);
+        CRUX_CHECK(!got_cancel.has_value());
     }
 
     return crux::test::finish("test_runtime_safety");

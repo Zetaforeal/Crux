@@ -36,8 +36,9 @@ compile_commands.json
 *.swo
 *~
 
-# --- 本地 Agent 协作规则 ---
+# --- 本地 Agent 协作规则与私有路线图 ---
 agents.md
+ROADMAP_LOCAL.md
 
 # --- 本地多语言测试程序 ---
 test/

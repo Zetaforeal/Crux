@@ -1,10 +1,12 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -68,6 +70,25 @@ public:
     void clear_progress();
     StatusSnapshot status_snapshot() const;
 
+    // Interactive blocking prompts & list picker (call from command handlers, NOT hotkey callbacks).
+    // Returns std::nullopt on cancel (Esc/Ctrl+C/EOF/stop) or if called while not running.
+    std::optional<std::string> prompt(std::string_view title,
+                                      std::string_view placeholder = {},
+                                      bool secret = false);
+    std::optional<std::string> prompt_secret(std::string_view title,
+                                             std::string_view placeholder = {});
+    std::optional<std::size_t> pick(std::string_view title,
+                                    const std::vector<std::string>& items);
+
+    // Hotkeys & Ctrl+C interrupt hook (must be called before run()).
+    // Interrupt handler returns true to consume Ctrl+C (stay running), or false to exit.
+    bool set_interrupt_handler(std::function<bool()> handler,
+                               std::string* error_out = nullptr);
+    // Supported key_spec: "esc", "ctrl+a".."ctrl+z" (except "ctrl+c"), "f1".."f12" (case-insensitive).
+    bool bind_key(std::string_view key_spec,
+                  std::function<void()> handler,
+                  std::string* error_out = nullptr);
+
     Logger& logger() { return logger_; }
     Command_Tree& commands() { return tree_; }
     Command_History& history() { return history_; }
@@ -100,6 +121,11 @@ private:
     std::mutex status_notify_mu_;
     std::function<void()> status_notify_;
     std::atomic<std::uint64_t> status_revision_{0};
+    mutable std::mutex interactive_mu_;
+    std::function<std::optional<std::string>(std::string_view, std::string_view, bool)> prompt_handler_;
+    std::function<std::optional<std::size_t>(std::string_view, const std::vector<std::string>&)> pick_handler_;
+    std::function<bool()> interrupt_handler_;
+    StringMap<std::function<void()>> key_bindings_;
 };
 
 } // namespace crux

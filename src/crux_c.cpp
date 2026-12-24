@@ -1,11 +1,15 @@
 #include "crux/crux_c.h"
 
+#include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "crux/App.hpp"
+#include "Text_Sanitize.hpp"
 
 struct crux_app {
     crux::App impl;
@@ -44,6 +48,27 @@ crux::LogLevel to_cpp_level(crux_log_level_t level) noexcept {
         case CRUX_LOG_ERROR: return crux::LogLevel::Error;
     }
     return crux::LogLevel::Info;
+}
+
+// Adopts user_data with dtor ONLY if register_fn returns true (prevents double-free on error).
+template <typename RegisterFn>
+bool register_with_owned_data(void* user_data,
+                              crux_user_data_dtor dtor,
+                              RegisterFn&& register_fn) {
+    if (!dtor || !user_data) {
+        return register_fn(std::shared_ptr<void>{}, user_data);
+    }
+    auto adopted = std::make_shared<bool>(false);
+    std::shared_ptr<void> owned_data(user_data, [dtor, adopted](void* ptr) {
+        if (*adopted && ptr) {
+            dtor(ptr);
+        }
+    });
+    const bool ok = register_fn(owned_data, owned_data.get());
+    if (ok) {
+        *adopted = true;
+    }
+    return ok;
 }
 
 } // namespace
@@ -199,39 +224,18 @@ bool crux_app_command_ex(crux_app_t* app,
     try {
         std::string desc = description ? description : "";
         std::string err;
-        bool ok = false;
-
-        // Fast path: no destructor needed, avoid shared_ptr control block allocation.
-        if (!dtor || !user_data) {
-            ok = app->impl.register_command(
-                pattern,
-                std::move(desc),
-                [callback, user_data](const crux::CommandContext& cpp_ctx) {
-                    crux_ctx c_ctx{&cpp_ctx};
-                    callback(&c_ctx, user_data);
-                },
-                &err);
-        } else {
-            // Adopt user_data ONLY if registration succeeds (prevents double-free on error).
-            auto adopted = std::make_shared<bool>(false);
-            std::shared_ptr<void> owned_data(user_data, [dtor, adopted](void* ptr) {
-                if (*adopted && ptr) {
-                    dtor(ptr);
-                }
+        const bool ok = register_with_owned_data(
+            user_data, dtor,
+            [&](std::shared_ptr<void> owned, void* raw) {
+                return app->impl.register_command(
+                    pattern,
+                    std::move(desc),
+                    [callback, owned = std::move(owned), raw](const crux::CommandContext& cpp_ctx) {
+                        crux_ctx c_ctx{&cpp_ctx};
+                        callback(&c_ctx, raw);
+                    },
+                    &err);
             });
-
-            ok = app->impl.register_command(
-                pattern,
-                std::move(desc),
-                [callback, owned_data](const crux::CommandContext& cpp_ctx) {
-                    crux_ctx c_ctx{&cpp_ctx};
-                    callback(&c_ctx, owned_data.get());
-                },
-                &err);
-            if (ok) {
-                *adopted = true;
-            }
-        }
         if (!ok) {
             set_last_error(err.empty() ? std::string_view("failed to register command") : std::string_view(err));
         }
@@ -344,6 +348,159 @@ void crux_app_clear_progress(crux_app_t* app) {
     try {
         app->impl.clear_progress();
     } catch (...) {
+    }
+}
+
+bool crux_app_prompt(crux_app_t* app,
+                     const char* title,
+                     const char* placeholder,
+                     bool secret,
+                     char* out_buf,
+                     size_t out_cap) {
+    clear_last_error();
+    if (!app || !out_buf || out_cap == 0) {
+        set_last_error("app, out_buf must not be null and out_cap must be > 0");
+        return false;
+    }
+    out_buf[0] = '\0';
+    if (!app->impl.is_running()) {
+        set_last_error("app is not running");
+        return false;
+    }
+    try {
+        auto res = app->impl.prompt(title ? std::string_view(title) : std::string_view{},
+                                    placeholder ? std::string_view(placeholder) : std::string_view{},
+                                    secret);
+        if (!res) {
+            return false;
+        }
+        std::size_t copy_len = res->size();
+        const std::size_t max_len = out_cap - 1;
+        if (copy_len > max_len) {
+            copy_len = max_len;
+            while (copy_len > 0 &&
+                   (static_cast<unsigned char>((*res)[copy_len]) & 0xC0) == 0x80) {
+                --copy_len;
+            }
+        }
+        if (copy_len > 0) {
+            std::memcpy(out_buf, res->data(), copy_len);
+        }
+        out_buf[copy_len] = '\0';
+        if (secret) {
+            crux::detail::wipe_string(*res);
+        }
+        return true;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
+    } catch (...) {
+        set_last_error("unknown error during prompt");
+        return false;
+    }
+}
+
+int crux_app_pick(crux_app_t* app,
+                  const char* title,
+                  const char* const* items,
+                  size_t count) {
+    clear_last_error();
+    if (!app || !items || count == 0) {
+        set_last_error("app and items must not be null and count must be > 0");
+        return -1;
+    }
+    if (!app->impl.is_running()) {
+        set_last_error("app is not running");
+        return -1;
+    }
+    try {
+        std::vector<std::string> vec;
+        vec.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            vec.emplace_back(items[i] ? items[i] : "");
+        }
+        auto idx = app->impl.pick(title ? std::string_view(title) : std::string_view{}, vec);
+        if (!idx || *idx > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            return -1;
+        }
+        return static_cast<int>(*idx);
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return -1;
+    } catch (...) {
+        set_last_error("unknown error during pick");
+        return -1;
+    }
+}
+
+bool crux_app_on_interrupt(crux_app_t* app,
+                           crux_interrupt_cb callback,
+                           void* user_data,
+                           crux_user_data_dtor dtor) {
+    clear_last_error();
+    if (!app) {
+        set_last_error("app must not be null");
+        return false;
+    }
+    try {
+        std::string err;
+        bool ok = false;
+        if (!callback) {
+            ok = app->impl.set_interrupt_handler(nullptr, &err);
+        } else {
+            ok = register_with_owned_data(
+                user_data, dtor,
+                [&](std::shared_ptr<void> owned, void* raw) {
+                    return app->impl.set_interrupt_handler(
+                        [callback, owned = std::move(owned), raw]() -> bool { return callback(raw); },
+                        &err);
+                });
+        }
+        if (!ok) {
+            set_last_error(err.empty() ? std::string_view("failed to set interrupt handler")
+                                       : std::string_view(err));
+        }
+        return ok;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
+    } catch (...) {
+        set_last_error("unknown error setting interrupt handler");
+        return false;
+    }
+}
+
+bool crux_app_bind_key(crux_app_t* app,
+                       const char* key_spec,
+                       crux_key_cb callback,
+                       void* user_data,
+                       crux_user_data_dtor dtor) {
+    clear_last_error();
+    if (!app || !key_spec || !callback) {
+        set_last_error("app, key_spec, and callback must not be null");
+        return false;
+    }
+    try {
+        std::string err;
+        const bool ok = register_with_owned_data(
+            user_data, dtor,
+            [&](std::shared_ptr<void> owned, void* raw) {
+                return app->impl.bind_key(
+                    key_spec,
+                    [callback, owned = std::move(owned), raw]() { callback(raw); },
+                    &err);
+            });
+        if (!ok) {
+            set_last_error(err.empty() ? std::string_view("failed to bind key")
+                                       : std::string_view(err));
+        }
+        return ok;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
+    } catch (...) {
+        set_last_error("unknown error binding key");
+        return false;
     }
 }
 

@@ -157,4 +157,21 @@ inline std::string sanitize_text(std::string_view text,
     return out;
 }
 
+// Overwrites the entire string buffer up to capacity() (including SSO inline storage
+// and any bytes shrunk by erase/pop_back) before clearing.
+inline void wipe_string(std::string& s) noexcept {
+    try {
+        const std::size_t cap = s.capacity();
+        if (cap > s.size()) {
+            s.resize(cap, '\0');
+        }
+    } catch (...) {
+    }
+    volatile char* p = s.data();
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        p[i] = '\0';
+    }
+    s.clear();
+}
+
 } // namespace crux::detail

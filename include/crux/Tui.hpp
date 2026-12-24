@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "crux/Command_History.hpp"
@@ -13,6 +16,11 @@
 #include "crux/Ui_Plugin.hpp"
 
 namespace crux {
+
+using PromptHandler = std::function<std::optional<std::string>(
+    std::string_view title, std::string_view placeholder, bool secret)>;
+using PickHandler = std::function<std::optional<std::size_t>(
+    std::string_view title, const std::vector<std::string>& items)>;
 
 struct TuiHooks {
     std::string app_name;
@@ -29,6 +37,9 @@ struct TuiHooks {
     std::function<std::uint64_t()> status_revision;
     std::function<StatusSnapshot()> status_snapshot;
     std::function<void(std::function<void()>)> set_status_notify;
+    std::function<void(PromptHandler, PickHandler)> set_interactive_handlers;
+    std::function<bool()> on_interrupt;
+    const StringMap<std::function<void()>>* key_bindings = nullptr;
 };
 
 int run_tui(const TuiHooks& hooks);

@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <iostream>
 #include <poll.h>
+#include <termios.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -24,6 +26,54 @@ constexpr std::size_t kMaxStatusItems = 32;
 constexpr std::size_t kMaxStatusKeyBytes = 64;
 constexpr std::size_t kMaxStatusValBytes = 128;
 constexpr std::size_t kMaxProgressTextBytes = 128;
+
+std::optional<std::string> normalize_key_spec(std::string_view raw, std::string* error_out) {
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.remove_prefix(1);
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.remove_suffix(1);
+    if (raw.empty()) {
+        if (error_out) *error_out = "key specification cannot be empty";
+        return std::nullopt;
+    }
+
+    std::string lower;
+    lower.reserve(raw.size());
+    for (char c : raw) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+
+    if (lower == "esc" || lower == "escape") {
+        return std::string("esc");
+    }
+    if (lower.starts_with("ctrl+") && lower.size() == 6) {
+        const char ch = lower[5];
+        if (ch == 'c') {
+            if (error_out) *error_out = "use set_interrupt_handler / on_interrupt for ctrl+c";
+            return std::nullopt;
+        }
+        if (ch >= 'a' && ch <= 'z') {
+            return lower;
+        }
+    }
+    if (lower.size() >= 2 && lower.size() <= 3 && lower[0] == 'f') {
+        int num = 0;
+        bool valid = true;
+        for (std::size_t i = 1; i < lower.size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(lower[i]))) {
+                valid = false;
+                break;
+            }
+            num = num * 10 + (lower[i] - '0');
+        }
+        if (valid && num >= 1 && num <= 12) {
+            return "f" + std::to_string(num);
+        }
+    }
+    if (error_out) {
+        *error_out = "unsupported key specification: " + lower +
+                     " (supported: esc, ctrl+a..ctrl+z except ctrl+c, f1..f12)";
+    }
+    return std::nullopt;
+}
 
 std::string join_segments(const std::vector<PatternSegment>& segments) {
     std::string out;
@@ -258,6 +308,69 @@ StatusSnapshot App::status_snapshot() const {
         .items = status_items_,
         .progress = progress_,
     };
+}
+
+std::optional<std::string> App::prompt(std::string_view title,
+                                       std::string_view placeholder,
+                                       bool secret) {
+    PromptHandler handler;
+    {
+        std::lock_guard lock(interactive_mu_);
+        handler = prompt_handler_;
+    }
+    if (!handler) {
+        return std::nullopt;
+    }
+    return handler(title, placeholder, secret);
+}
+
+std::optional<std::string> App::prompt_secret(std::string_view title,
+                                              std::string_view placeholder) {
+    return prompt(title, placeholder, true);
+}
+
+std::optional<std::size_t> App::pick(std::string_view title,
+                                     const std::vector<std::string>& items) {
+    if (items.empty()) {
+        return std::nullopt;
+    }
+    PickHandler handler;
+    {
+        std::lock_guard lock(interactive_mu_);
+        handler = pick_handler_;
+    }
+    if (!handler) {
+        return std::nullopt;
+    }
+    return handler(title, items);
+}
+
+bool App::set_interrupt_handler(std::function<bool()> handler, std::string* error_out) {
+    if (is_running()) {
+        if (error_out) *error_out = "cannot set interrupt handler while app is running";
+        return false;
+    }
+    interrupt_handler_ = std::move(handler);
+    return true;
+}
+
+bool App::bind_key(std::string_view key_spec,
+                   std::function<void()> handler,
+                   std::string* error_out) {
+    if (is_running()) {
+        if (error_out) *error_out = "cannot bind keys while app is running";
+        return false;
+    }
+    if (!handler) {
+        if (error_out) *error_out = "key handler cannot be null";
+        return false;
+    }
+    auto canonical = normalize_key_spec(key_spec, error_out);
+    if (!canonical) {
+        return false;
+    }
+    key_bindings_[std::move(*canonical)] = std::move(handler);
+    return true;
 }
 
 App& App::command(std::string_view pattern,
@@ -510,6 +623,12 @@ int App::run() {
         status_notify_ = std::move(cb);
     };
 
+    auto set_interactive_cb = [this](PromptHandler ph, PickHandler pkh) {
+        std::lock_guard lock(interactive_mu_);
+        prompt_handler_ = std::move(ph);
+        pick_handler_ = std::move(pkh);
+    };
+
     int rc = 0;
     if (::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO)) {
         ConsoleSink saved_sink;
@@ -526,13 +645,15 @@ int App::run() {
         struct SinkGuard {
             decltype(set_stop_cb)& clear_stop;
             decltype(set_status_notify_cb)& clear_status_notify;
+            decltype(set_interactive_cb)& clear_interactive;
             decltype(restore_sinks)& fn;
             ~SinkGuard() {
                 clear_stop(nullptr);
                 clear_status_notify(nullptr);
+                clear_interactive(nullptr, nullptr);
                 fn();
             }
-        } guard{set_stop_cb, set_status_notify_cb, restore_sinks};
+        } guard{set_stop_cb, set_status_notify_cb, set_interactive_cb, restore_sinks};
 
         TuiHooks hooks{
             .app_name = name_,
@@ -549,19 +670,118 @@ int App::run() {
             .status_revision = [this]() { return status_revision_.load(std::memory_order_seq_cst); },
             .status_snapshot = [this]() { return status_snapshot(); },
             .set_status_notify = set_status_notify_cb,
+            .set_interactive_handlers = set_interactive_cb,
+            .on_interrupt = interrupt_handler_,
+            .key_bindings = &key_bindings_,
         };
         rc = run_tui(hooks);
     } else {
         print(name_ + " ready. Type 'help' for available commands.");
 
-        int stop_pipe[2]{-1, -1};
-        if (::pipe(stop_pipe) == 0) {
-            (void)::fcntl(stop_pipe[0], F_SETFD, FD_CLOEXEC);
-            (void)::fcntl(stop_pipe[1], F_SETFD, FD_CLOEXEC);
-            (void)::fcntl(stop_pipe[0], F_SETFL, O_NONBLOCK);
-            (void)::fcntl(stop_pipe[1], F_SETFL, O_NONBLOCK);
-            const int write_fd = stop_pipe[1];
-            set_stop_cb([write_fd]() {
+        struct NonTtyState {
+            std::mutex mu;
+            std::thread::id run_thread_id;
+            std::atomic<bool>* stop_requested = nullptr;
+            bool closed = false;
+            int stop_pipe[2]{-1, -1};
+            std::string read_buf;
+            std::size_t buf_pos = 0;
+            bool eof_reached = false;
+
+            bool next_char(int& out_ch, bool wipe_tmp) {
+                while (true) {
+                    if (buf_pos < read_buf.size()) {
+                        out_ch = static_cast<unsigned char>(read_buf[buf_pos++]);
+                        return true;
+                    }
+                    if (eof_reached || closed || stop_requested->load(std::memory_order_acquire)) {
+                        return false;
+                    }
+                    if (stop_pipe[0] >= 0) {
+                        struct pollfd pfds[2]{};
+                        pfds[0].fd = STDIN_FILENO;
+                        pfds[0].events = POLLIN;
+                        pfds[1].fd = stop_pipe[0];
+                        pfds[1].events = POLLIN;
+                        int ready = ::poll(pfds, 2, -1);
+                        if (ready < 0) {
+                            if (errno == EINTR) continue;
+                            return false;
+                        }
+                        if (stop_requested->load(std::memory_order_acquire) ||
+                            (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+                            return false;
+                        }
+                        if (!(pfds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+                            continue;
+                        }
+                    }
+                    char tmp[1024];
+                    ssize_t n = ::read(STDIN_FILENO, tmp, sizeof(tmp));
+                    if (n < 0) {
+                        if (errno == EINTR) continue;
+                        return false;
+                    }
+                    if (n == 0) {
+                        eof_reached = true;
+                        return false;
+                    }
+                    read_buf.assign(tmp, static_cast<std::size_t>(n));
+                    if (wipe_tmp) {
+                        volatile char* p = tmp;
+                        for (ssize_t i = 0; i < n; ++i) p[i] = '\0';
+                    }
+                    buf_pos = 0;
+                }
+            }
+
+            bool read_line(std::string& out, bool& overlong, bool secret) {
+                out.clear();
+                overlong = false;
+                int ch = 0;
+                bool got_any = false;
+                while (next_char(ch, secret)) {
+                    got_any = true;
+                    if (ch == '\n') {
+                        break;
+                    }
+                    if (out.size() < kMaxNonTtyLineBytes) {
+                        out.push_back(static_cast<char>(ch));
+                    } else {
+                        overlong = true;
+                    }
+                }
+                if (secret && buf_pos == read_buf.size()) {
+                    detail::wipe_string(read_buf);
+                    buf_pos = 0;
+                }
+                if (!got_any || stop_requested->load(std::memory_order_acquire)) {
+                    if (secret) detail::wipe_string(out);
+                    return false;
+                }
+                if (!out.empty() && out.back() == '\r') {
+                    out.pop_back();
+                }
+                return true;
+            }
+
+            ~NonTtyState() {
+                if (stop_pipe[0] >= 0) ::close(stop_pipe[0]);
+                if (stop_pipe[1] >= 0) ::close(stop_pipe[1]);
+            }
+        };
+
+        auto ntty = std::make_shared<NonTtyState>();
+        ntty->run_thread_id = std::this_thread::get_id();
+        ntty->stop_requested = &stop_requested_;
+
+        if (::pipe(ntty->stop_pipe) == 0) {
+            (void)::fcntl(ntty->stop_pipe[0], F_SETFD, FD_CLOEXEC);
+            (void)::fcntl(ntty->stop_pipe[1], F_SETFD, FD_CLOEXEC);
+            (void)::fcntl(ntty->stop_pipe[0], F_SETFL, O_NONBLOCK);
+            (void)::fcntl(ntty->stop_pipe[1], F_SETFL, O_NONBLOCK);
+            const int write_fd = ntty->stop_pipe[1];
+            set_stop_cb([ntty, write_fd]() {
                 const char byte = 1;
                 const ssize_t ignored = ::write(write_fd, &byte, 1);
                 (void)ignored;
@@ -570,84 +790,115 @@ int App::run() {
 
         struct PipeGuard {
             decltype(set_stop_cb)& clear_stop;
-            int (&fds)[2];
+            decltype(set_interactive_cb)& clear_interactive;
+            std::shared_ptr<NonTtyState> state;
             ~PipeGuard() {
                 clear_stop(nullptr);
-                if (fds[0] >= 0) ::close(fds[0]);
-                if (fds[1] >= 0) ::close(fds[1]);
+                clear_interactive(nullptr, nullptr);
+                std::lock_guard lock(state->mu);
+                state->closed = true;
+                detail::wipe_string(state->read_buf);
             }
-        } pipe_guard{set_stop_cb, stop_pipe};
+        } pipe_guard{set_stop_cb, set_interactive_cb, ntty};
+
+        set_interactive_cb(
+            [ntty](std::string_view title, std::string_view /*placeholder*/, bool secret)
+                -> std::optional<std::string> {
+                if (std::this_thread::get_id() != ntty->run_thread_id) {
+                    return std::nullopt;
+                }
+                std::lock_guard lock(ntty->mu);
+                if (ntty->closed) {
+                    return std::nullopt;
+                }
+                std::string safe_title = detail::sanitize_text(title, true, false, 128);
+                std::cout << (safe_title.empty() ? "Input" : safe_title) << "> " << std::flush;
+
+                struct EchoGuard {
+                    bool active = false;
+                    termios saved{};
+                    explicit EchoGuard(bool disable) {
+                        if (disable && ::isatty(STDIN_FILENO) && ::tcgetattr(STDIN_FILENO, &saved) == 0) {
+                            termios raw = saved;
+                            raw.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+                            if (::tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) {
+                                active = true;
+                            }
+                        }
+                    }
+                    ~EchoGuard() {
+                        if (active) {
+                            (void)::tcsetattr(STDIN_FILENO, TCSANOW, &saved);
+                            std::cout << "\n" << std::flush;
+                        }
+                    }
+                } echo_guard(secret);
+
+                std::string answer;
+                bool overlong = false;
+                if (!ntty->read_line(answer, overlong, secret) || overlong) {
+                    if (secret) detail::wipe_string(answer);
+                    return std::nullopt;
+                }
+                return answer;
+            },
+            [ntty](std::string_view title, const std::vector<std::string>& items)
+                -> std::optional<std::size_t> {
+                if (items.empty() || std::this_thread::get_id() != ntty->run_thread_id) {
+                    return std::nullopt;
+                }
+                std::lock_guard lock(ntty->mu);
+                if (ntty->closed) {
+                    return std::nullopt;
+                }
+                std::string safe_title = detail::sanitize_text(title, true, false, 128);
+                if (!safe_title.empty()) {
+                    std::cout << safe_title << "\n";
+                }
+                for (std::size_t i = 0; i < items.size(); ++i) {
+                    std::cout << "  " << (i + 1) << ". "
+                              << detail::sanitize_text(items[i], true, false, 128) << "\n";
+                }
+                std::cout << "Select (1-" << items.size() << ")> " << std::flush;
+                std::string answer;
+                bool overlong = false;
+                if (!ntty->read_line(answer, overlong, false) || overlong) {
+                    return std::nullopt;
+                }
+                std::size_t s = 0;
+                while (s < answer.size() && std::isspace(static_cast<unsigned char>(answer[s]))) ++s;
+                std::size_t e = answer.size();
+                while (e > s && std::isspace(static_cast<unsigned char>(answer[e - 1]))) --e;
+                if (s == e) {
+                    return std::nullopt;
+                }
+                std::size_t val = 0;
+                for (std::size_t i = s; i < e; ++i) {
+                    if (!std::isdigit(static_cast<unsigned char>(answer[i]))) {
+                        return std::nullopt;
+                    }
+                    val = val * 10 + static_cast<std::size_t>(answer[i] - '0');
+                    if (val > items.size()) {
+                        return std::nullopt;
+                    }
+                }
+                if (val == 0) {
+                    return std::nullopt;
+                }
+                return val - 1;
+            });
 
         std::string line;
-        std::string read_buf;
-        std::size_t buf_pos = 0;
-        bool eof_reached = false;
-
-        auto next_char = [&](int& out_ch) -> bool {
-            while (true) {
-                if (buf_pos < read_buf.size()) {
-                    out_ch = static_cast<unsigned char>(read_buf[buf_pos++]);
-                    return true;
-                }
-                if (eof_reached || stop_requested_.load(std::memory_order_acquire)) {
-                    return false;
-                }
-                if (stop_pipe[0] >= 0) {
-                    struct pollfd pfds[2]{};
-                    pfds[0].fd = STDIN_FILENO;
-                    pfds[0].events = POLLIN;
-                    pfds[1].fd = stop_pipe[0];
-                    pfds[1].events = POLLIN;
-                    int ready = ::poll(pfds, 2, -1);
-                    if (ready < 0) {
-                        if (errno == EINTR) continue;
-                        return false;
-                    }
-                    if (stop_requested_.load(std::memory_order_acquire) ||
-                        (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
-                        return false;
-                    }
-                    if (!(pfds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
-                        continue;
-                    }
-                }
-                char tmp[1024];
-                ssize_t n = ::read(STDIN_FILENO, tmp, sizeof(tmp));
-                if (n < 0) {
-                    if (errno == EINTR) continue;
-                    return false;
-                }
-                if (n == 0) {
-                    eof_reached = true;
-                    return false;
-                }
-                read_buf.assign(tmp, static_cast<std::size_t>(n));
-                buf_pos = 0;
-            }
-        };
-
         while (!stop_requested_.load(std::memory_order_acquire)) {
             std::cout << name_ << "> " << std::flush;
-            line.clear();
-            int ch = 0;
-            bool got_any = false;
             bool overlong = false;
-            while (next_char(ch)) {
-                got_any = true;
-                if (ch == '\n') {
-                    break;
-                }
-                if (line.size() < kMaxNonTtyLineBytes) {
-                    line.push_back(static_cast<char>(ch));
-                } else {
-                    overlong = true;
-                }
+            bool got = false;
+            {
+                std::lock_guard lock(ntty->mu);
+                got = ntty->read_line(line, overlong, false);
             }
-            if (!got_any || stop_requested_.load(std::memory_order_acquire)) {
+            if (!got) {
                 break;
-            }
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
             }
             if (overlong) {
                 print_error("Error: Input line exceeds maximum length");

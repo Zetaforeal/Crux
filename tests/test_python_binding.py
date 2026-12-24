@@ -39,6 +39,16 @@ def _run_child_repl() -> int:
             results.append(("shutdown", True))
             app.stop()
 
+        @app.command("wizard", "Prompt and pick")
+        def on_wizard(_ctx):
+            secret = app.prompt_secret("Token")
+            choice = app.pick("Pick", ["alpha", "beta"])
+            app.print(f"wizard:{secret}:{choice}")
+
+        app.on_interrupt(lambda: True)
+        app.bind_key("esc", lambda: None)
+        app.bind_key("ctrl+k", lambda: None)
+
         rc = app.run()
         assert rc == 0, f"Unexpected rc={rc}"
 
@@ -96,6 +106,11 @@ def main() -> int:
         except ValueError:
             pass
         try:
+            tmp.bind_key("ctrl+c", lambda: None)
+            assert False, "Binding ctrl+c should fail"
+        except ValueError as exc:
+            assert "on_interrupt" in str(exc), str(exc)
+        try:
             tmp.command("history", "conflict", lambda ctx: None)
             assert False, "Registering built-in 'history' should fail"
         except ValueError as exc:
@@ -113,7 +128,7 @@ def main() -> int:
     env["CRUX_TEST_CHILD"] = "1"
     proc = subprocess.run(
         [sys.executable, str(Path(__file__).resolve())],
-        input="a --v 9\nboom\nreclose\nshutdown\n",
+        input="a --v 9\nboom\nwizard\nmysecret\n2\nreclose\nshutdown\n",
         text=True,
         capture_output=True,
         env=env,
@@ -126,6 +141,7 @@ def main() -> int:
         return proc.returncode
 
     assert "Command failed: simulatedinterrupt" in proc.stdout, proc.stdout
+    assert "wizard:mysecret:1" in proc.stdout, proc.stdout
     print("[PASS] test_python_binding")
     return 0
 

@@ -236,6 +236,165 @@ bool handle_edit_event(const ftxui::Event& event, std::string& input, std::size_
     return false;
 }
 
+void wipe_string(std::string& s) noexcept {
+    detail::wipe_string(s);
+}
+
+std::string_view event_to_key_spec(const ftxui::Event& event) noexcept {
+    using namespace ftxui;
+    const std::string& raw = event.input();
+    if (raw.empty()) {
+        return {};
+    }
+    if (raw.size() == 1) {
+        const unsigned char c = static_cast<unsigned char>(raw[0]);
+        if (c == 0x1b) return "esc";
+        if (c >= 1 && c <= 26 && c != 3) {
+            static constexpr std::string_view kCtrlKeys[26] = {
+                "ctrl+a", "ctrl+b", "", "ctrl+d", "ctrl+e", "ctrl+f", "ctrl+g",
+                "ctrl+h", "ctrl+i", "ctrl+j", "ctrl+k", "ctrl+l", "ctrl+m", "ctrl+n",
+                "ctrl+o", "ctrl+p", "ctrl+q", "ctrl+r", "ctrl+s", "ctrl+t", "ctrl+u",
+                "ctrl+v", "ctrl+w", "ctrl+x", "ctrl+y", "ctrl+z",
+            };
+            return kCtrlKeys[c - 1];
+        }
+        return {};
+    }
+    if (raw[0] != '\x1b') {
+        return {};
+    }
+    if (event == Event::F1) return "f1";
+    if (event == Event::F2) return "f2";
+    if (event == Event::F3) return "f3";
+    if (event == Event::F4) return "f4";
+    if (event == Event::F5) return "f5";
+    if (event == Event::F6) return "f6";
+    if (event == Event::F7) return "f7";
+    if (event == Event::F8) return "f8";
+    if (event == Event::F9) return "f9";
+    if (event == Event::F10) return "f10";
+    if (event == Event::F11) return "f11";
+    if (event == Event::F12) return "f12";
+    return {};
+}
+
+ftxui::Element render_secret_input(const std::string& input, std::size_t cursor) {
+    using namespace ftxui;
+    std::size_t before_dots = 0;
+    std::size_t after_dots = 0;
+    std::size_t i = 0;
+    while (i < input.size()) {
+        const std::size_t next = utf8_next(input, i);
+        if (i < cursor) {
+            ++before_dots;
+        } else if (i > cursor) {
+            ++after_dots;
+        }
+        i = next;
+    }
+
+    auto repeat_dots = [](std::size_t n) {
+        std::string out;
+        out.reserve(n * 3);
+        for (std::size_t k = 0; k < n; ++k) {
+            out += "•";
+        }
+        return out;
+    };
+
+    Elements parts;
+    parts.reserve(3);
+    if (before_dots > 0) {
+        parts.push_back(text(repeat_dots(before_dots)) | color(Color::White));
+    }
+    if (cursor < input.size()) {
+        parts.push_back(text("•") | inverted);
+        if (after_dots > 0) {
+            parts.push_back(text(repeat_dots(after_dots)) | color(Color::White));
+        }
+    } else {
+        parts.push_back(text(" ") | inverted);
+    }
+    return hbox(std::move(parts));
+}
+
+ftxui::Element render_picker_popup(const std::string& title,
+                                   const std::vector<std::string>& items,
+                                   std::size_t selected) {
+    using namespace ftxui;
+    constexpr std::size_t kMaxVisiblePick = 8;
+    const std::size_t total = items.size();
+    const std::size_t limit = std::min(total, kMaxVisiblePick);
+    std::size_t start = 0;
+    if (total > limit && selected > limit / 2) {
+        start = std::min(selected - limit / 2, total - limit);
+    }
+
+    Elements rows;
+    rows.reserve(limit + 1);
+    rows.push_back(hbox({
+        text(" " + (title.empty() ? std::string("Select") : title)) | color(Color::YellowLight) | bold,
+        text("  (" + std::to_string(selected + 1) + "/" + std::to_string(total) + ")") | color(Color::GrayLight),
+        text("  ↑↓ select · Enter confirm · Esc cancel") | color(Color::GrayDark),
+    }));
+
+    for (std::size_t idx = start; idx < start + limit; ++idx) {
+        const bool is_sel = (idx == selected);
+        Element row = hbox({
+            text(is_sel ? " › " : "   ") | color(is_sel ? Color::CyanLight : Color::GrayDark) | bold,
+            text(items[idx]) | color(is_sel ? Color::White : Color::GrayLight),
+        });
+        if (is_sel) {
+            row = std::move(row) | bold | bgcolor(Color::GrayDark);
+        }
+        rows.push_back(std::move(row));
+    }
+    return vbox(std::move(rows)) | borderRounded | color(Color::YellowLight);
+}
+
+struct InteractiveState {
+    enum class Mode { None, Prompt, Pick };
+
+    std::mutex mu;
+    std::condition_variable cv;
+    std::thread::id ui_thread_id;
+    std::function<void()> notify_redraw;
+    bool closed = false;
+
+    std::atomic<Mode> active_mode{Mode::None};
+    Mode mode = Mode::None;
+    std::string title;
+    std::string placeholder;
+    bool secret = false;
+    std::string prompt_input;
+    std::size_t prompt_cursor = 0;
+
+    std::shared_ptr<const std::vector<std::string>> pick_items;
+    std::size_t pick_selected = 0;
+
+    bool done = false;
+    bool accepted = false;
+    std::string result_text;
+    std::size_t result_index = 0;
+
+    void set_mode_locked(Mode m) noexcept {
+        mode = m;
+        active_mode.store(m, std::memory_order_release);
+    }
+
+    void cancel_locked() noexcept {
+        if (secret) {
+            wipe_string(prompt_input);
+            wipe_string(result_text);
+        } else {
+            prompt_input.clear();
+            result_text.clear();
+        }
+        accepted = false;
+        done = true;
+    }
+};
+
 } // namespace
 
 int run_tui(const TuiHooks& hooks) {
@@ -255,6 +414,7 @@ int run_tui(const TuiHooks& hooks) {
 
     auto screen = ScreenInteractive::Fullscreen();
     screen.TrackMouse(false);
+    screen.ForceHandleCtrlC(false);
 
     std::atomic<bool> redraw_pending{false};
     auto request_redraw = [&] {
@@ -315,11 +475,17 @@ int run_tui(const TuiHooks& hooks) {
     };
 
     // Constructed BEFORE registering callbacks or spawning worker so exceptions always unwind safely.
+    auto ist = std::make_shared<InteractiveState>();
+    ist->ui_thread_id = std::this_thread::get_id();
+    ist->notify_redraw = request_redraw;
+
     struct TuiCleanup {
         Logger* logger;
         const std::function<void(std::function<void()>)>& set_stop_callback;
         const std::function<void(std::function<void()>)>& set_status_notify;
+        const std::function<void(PromptHandler, PickHandler)>& set_interactive_handlers;
         const std::function<void()>& restore_console_sinks;
+        std::shared_ptr<InteractiveState> ist;
         std::mutex& queue_mu;
         std::condition_variable& queue_cv;
         std::deque<std::string>& cmd_queue;
@@ -332,6 +498,19 @@ int run_tui(const TuiHooks& hooks) {
             }
             if (set_status_notify) {
                 set_status_notify(nullptr);
+            }
+            if (set_interactive_handlers) {
+                set_interactive_handlers(nullptr, nullptr);
+            }
+            if (ist) {
+                std::lock_guard lock(ist->mu);
+                ist->closed = true;
+                ist->notify_redraw = nullptr;
+                ist->cancel_locked();
+                ist->set_mode_locked(InteractiveState::Mode::None);
+            }
+            if (ist) {
+                ist->cv.notify_all();
             }
             logger->set_listener(nullptr);
             {
@@ -347,10 +526,94 @@ int run_tui(const TuiHooks& hooks) {
                 restore_console_sinks();
             }
         }
-    } cleanup{hooks.logger, hooks.set_stop_callback, hooks.set_status_notify, hooks.restore_console_sinks, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
+    } cleanup{hooks.logger, hooks.set_stop_callback, hooks.set_status_notify, hooks.set_interactive_handlers, hooks.restore_console_sinks, ist, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
 
     if (hooks.should_stop && hooks.should_stop()) {
         return 0;
+    }
+
+    if (hooks.set_interactive_handlers) {
+        hooks.set_interactive_handlers(
+            [ist](std::string_view title, std::string_view placeholder, bool secret)
+                -> std::optional<std::string> {
+                if (std::this_thread::get_id() == ist->ui_thread_id) {
+                    return std::nullopt;
+                }
+                std::string safe_title = detail::sanitize_text(title, true, false, 128);
+                std::string safe_ph = detail::sanitize_text(placeholder, true, false, 128);
+                std::unique_lock lock(ist->mu);
+                if (ist->closed || ist->mode != InteractiveState::Mode::None) {
+                    return std::nullopt;
+                }
+                ist->set_mode_locked(InteractiveState::Mode::Prompt);
+                ist->title = std::move(safe_title);
+                ist->placeholder = std::move(safe_ph);
+                ist->secret = secret;
+                ist->prompt_input.clear();
+                ist->prompt_cursor = 0;
+                ist->done = false;
+                ist->accepted = false;
+                ist->result_text.clear();
+                if (ist->notify_redraw) ist->notify_redraw();
+
+                ist->cv.wait(lock, [&] { return ist->done || ist->closed; });
+
+                std::optional<std::string> out;
+                if (ist->accepted && !ist->closed) {
+                    if (secret) {
+                        out = ist->result_text;
+                    } else {
+                        out = std::move(ist->result_text);
+                    }
+                }
+                if (secret) {
+                    wipe_string(ist->prompt_input);
+                    wipe_string(ist->result_text);
+                } else {
+                    ist->prompt_input.clear();
+                    ist->result_text.clear();
+                }
+                ist->set_mode_locked(InteractiveState::Mode::None);
+                ist->secret = false;
+                if (ist->notify_redraw) ist->notify_redraw();
+                return out;
+            },
+            [ist](std::string_view title, const std::vector<std::string>& items)
+                -> std::optional<std::size_t> {
+                if (items.empty() || std::this_thread::get_id() == ist->ui_thread_id) {
+                    return std::nullopt;
+                }
+                std::string safe_title = detail::sanitize_text(title, true, false, 128);
+                auto safe_items = std::make_shared<std::vector<std::string>>();
+                safe_items->reserve(items.size());
+                for (const auto& item : items) {
+                    safe_items->push_back(detail::sanitize_text(item, true, false, 128));
+                }
+
+                std::unique_lock lock(ist->mu);
+                if (ist->closed || ist->mode != InteractiveState::Mode::None) {
+                    return std::nullopt;
+                }
+                ist->set_mode_locked(InteractiveState::Mode::Pick);
+                ist->title = std::move(safe_title);
+                ist->pick_items = std::move(safe_items);
+                ist->pick_selected = 0;
+                ist->done = false;
+                ist->accepted = false;
+                ist->result_index = 0;
+                if (ist->notify_redraw) ist->notify_redraw();
+
+                ist->cv.wait(lock, [&] { return ist->done || ist->closed; });
+
+                std::optional<std::size_t> out;
+                if (ist->accepted && !ist->closed) {
+                    out = ist->result_index;
+                }
+                ist->pick_items.reset();
+                ist->set_mode_locked(InteractiveState::Mode::None);
+                if (ist->notify_redraw) ist->notify_redraw();
+                return out;
+            });
     }
 
     if (hooks.set_console_sink) {
@@ -533,13 +796,74 @@ int run_tui(const TuiHooks& hooks) {
             body.push_back(hbox(std::move(row)));
         }
 
+        const InteractiveState::Mode fast_mode = ist->active_mode.load(std::memory_order_acquire);
+        if (fast_mode != InteractiveState::Mode::None) {
+            InteractiveState::Mode active_mode = InteractiveState::Mode::None;
+            std::string active_title;
+            std::string active_placeholder;
+            bool active_secret = false;
+            std::string active_prompt_input;
+            std::size_t active_prompt_cursor = 0;
+            std::shared_ptr<const std::vector<std::string>> active_pick_items;
+            std::size_t active_pick_selected = 0;
+            {
+                std::lock_guard lock(ist->mu);
+                active_mode = ist->mode;
+                if (active_mode == InteractiveState::Mode::Prompt) {
+                    active_title = ist->title;
+                    active_placeholder = ist->placeholder;
+                    active_secret = ist->secret;
+                    active_prompt_input = ist->prompt_input;
+                    active_prompt_cursor = ist->prompt_cursor;
+                } else if (active_mode == InteractiveState::Mode::Pick) {
+                    active_title = ist->title;
+                    active_pick_items = ist->pick_items;
+                    active_pick_selected = ist->pick_selected;
+                }
+            }
+
+            if (active_mode == InteractiveState::Mode::Pick && active_pick_items && !active_pick_items->empty()) {
+                body.push_back(render_picker_popup(active_title, *active_pick_items, active_pick_selected));
+            }
+
+            if (active_mode == InteractiveState::Mode::Prompt) {
+                struct WipeGuard {
+                    bool enabled;
+                    std::string& s;
+                    ~WipeGuard() {
+                        if (enabled) wipe_string(s);
+                    }
+                } wipe_guard{active_secret, active_prompt_input};
+
+                Element field;
+                if (active_prompt_input.empty() && !active_placeholder.empty()) {
+                    field = hbox({
+                        text(" ") | inverted,
+                        text(active_placeholder) | color(Color::GrayDark),
+                    });
+                } else if (active_secret) {
+                    field = render_secret_input(active_prompt_input, active_prompt_cursor);
+                } else {
+                    static const std::vector<HighlightSpan> kNoSpans;
+                    field = render_highlighted_input(active_prompt_input, active_prompt_cursor, kNoSpans);
+                }
+                std::string prefix = active_title.empty() ? " ? ❯ " : (" " + active_title + " ❯ ");
+                body.push_back(hbox({
+                    text(prefix) | color(Color::YellowLight) | bold,
+                    std::move(field) | flex,
+                }) | borderRounded | color(Color::YellowLight));
+                body.push_back(text("  Enter confirm · Esc cancel") | color(Color::GrayDark));
+                return vbox(std::move(body));
+            }
+        }
+
         const std::vector<Suggestion>& active_list =
             completion.is_active() ? completion.candidates() : analysis.suggestions;
-        if (!input.empty() && !active_list.empty()) {
+        if (fast_mode == InteractiveState::Mode::None && !input.empty() && !active_list.empty()) {
             body.push_back(render_suggestions_popup(active_list, completion));
         }
 
-        if (!input.empty() && !analysis.ok && !analysis.error_message.empty()) {
+        if (fast_mode == InteractiveState::Mode::None && !input.empty() && !analysis.ok && !analysis.error_message.empty()) {
             body.push_back(hbox({
                 text("  ✗ ") | color(Color::RedLight) | bold,
                 text(analysis.error_message) | color(Color::RedLight),
@@ -559,12 +883,120 @@ int run_tui(const TuiHooks& hooks) {
         return vbox(std::move(body));
     });
 
+    auto dispatch_key_binding = [&](std::string_view spec) -> bool {
+        if (!hooks.key_bindings || spec.empty()) {
+            return false;
+        }
+        auto it = hooks.key_bindings->find(spec);
+        if (it == hooks.key_bindings->end()) {
+            return false;
+        }
+        try {
+            if (it->second) it->second();
+        } catch (...) {
+        }
+        request_redraw();
+        return true;
+    };
+
     auto handler = CatchEvent(component, [&](Event event) {
+        if (event == Event::CtrlC) {
+            if (ist->active_mode.load(std::memory_order_acquire) != InteractiveState::Mode::None) {
+                bool cancelled_interactive = false;
+                {
+                    std::lock_guard lock(ist->mu);
+                    if (ist->mode != InteractiveState::Mode::None) {
+                        if (!ist->done) {
+                            ist->cancel_locked();
+                            cancelled_interactive = true;
+                        } else {
+                            return true;
+                        }
+                    }
+                }
+                if (cancelled_interactive) {
+                    ist->cv.notify_all();
+                    return true;
+                }
+            }
+            if (hooks.on_interrupt) {
+                try {
+                    if (hooks.on_interrupt()) {
+                        request_redraw();
+                        return true;
+                    }
+                } catch (...) {
+                }
+            }
+            trigger_exit();
+            return true;
+        }
+
+        if (ist->active_mode.load(std::memory_order_acquire) != InteractiveState::Mode::None) {
+            bool handled_interactive = false;
+            bool should_notify = false;
+            {
+                std::lock_guard lock(ist->mu);
+                if (ist->mode != InteractiveState::Mode::None) {
+                    handled_interactive = true;
+                    if (!ist->done) {
+                        if (ist->mode == InteractiveState::Mode::Prompt) {
+                            if (event == Event::Escape) {
+                                ist->cancel_locked();
+                                should_notify = true;
+                            } else if (event == Event::Return) {
+                                if (ist->secret) {
+                                    ist->result_text = ist->prompt_input;
+                                    wipe_string(ist->prompt_input);
+                                } else {
+                                    ist->result_text = std::move(ist->prompt_input);
+                                    ist->prompt_input.clear();
+                                }
+                                ist->prompt_cursor = 0;
+                                ist->accepted = true;
+                                ist->done = true;
+                                should_notify = true;
+                            } else {
+                                handle_edit_event(event, ist->prompt_input, ist->prompt_cursor);
+                            }
+                        } else if (ist->mode == InteractiveState::Mode::Pick) {
+                            const std::size_t n = ist->pick_items ? ist->pick_items->size() : 0;
+                            if (event == Event::Escape) {
+                                ist->cancel_locked();
+                                should_notify = true;
+                            } else if (event == Event::Return) {
+                                ist->result_index = ist->pick_selected;
+                                ist->accepted = true;
+                                ist->done = true;
+                                should_notify = true;
+                            } else if (n > 0 && (event == Event::ArrowUp || event == Event::Character('k'))) {
+                                ist->pick_selected = (ist->pick_selected + n - 1) % n;
+                            } else if (n > 0 && (event == Event::ArrowDown || event == Event::Character('j'))) {
+                                ist->pick_selected = (ist->pick_selected + 1) % n;
+                            }
+                        }
+                    }
+                }
+            }
+            if (should_notify) {
+                ist->cv.notify_all();
+            }
+            if (handled_interactive) {
+                return true;
+            }
+        }
+
         if (hooks.plugins) {
             for (auto& plugin : *hooks.plugins) {
                 if (plugin && plugin->on_event(event)) {
                     return true;
                 }
+            }
+        }
+        if (hooks.key_bindings && !hooks.key_bindings->empty()) {
+            const std::string_view key_spec = event_to_key_spec(event);
+            if (!key_spec.empty() && key_spec != "esc" && dispatch_key_binding(key_spec)) {
+                return true;
             }
         }
         if (event == Event::PageUp) {
@@ -590,7 +1022,13 @@ int run_tui(const TuiHooks& hooks) {
                 hooks.history->reset_cursor();
                 return true;
             }
-            return false;
+            if (!input.empty()) {
+                input.clear();
+                cursor = 0;
+                ++input_version;
+                return true;
+            }
+            return dispatch_key_binding("esc");
         }
         if (event == Event::ArrowUp || event == Event::ArrowDown) {
             const bool is_up = (event == Event::ArrowUp);

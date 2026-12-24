@@ -2,6 +2,7 @@
 #define CRUX_C_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -34,6 +35,8 @@ typedef enum crux_log_level {
 
 typedef void (*crux_cmd_cb)(const crux_ctx_t* ctx, void* user_data);
 typedef void (*crux_user_data_dtor)(void* user_data);
+typedef bool (*crux_interrupt_cb)(void* user_data);
+typedef void (*crux_key_cb)(void* user_data);
 
 // Diagnostics (thread-local).
 // Returns the last error message on the current thread, or "" if no error occurred.
@@ -95,6 +98,38 @@ CRUX_API void        crux_app_set_progress(crux_app_t* app,
                                            double ratio,
                                            const char* detail);
 CRUX_API void        crux_app_clear_progress(crux_app_t* app);
+
+// Interactive prompts & list picker (blocking; call from command callbacks, NOT hotkey callbacks).
+// Writes NUL-terminated UTF-8 into out_buf (truncated at a UTF-8 boundary if needed).
+// Returns true on submit, or false on cancel (Esc/Ctrl+C/EOF/stop) or error.
+CRUX_API bool        crux_app_prompt(crux_app_t* app,
+                                     const char* title,
+                                     const char* placeholder,
+                                     bool secret,
+                                     char* out_buf,
+                                     size_t out_cap);
+
+// Displays a selectable list of count items; returns 0-based index or -1 on cancel/error.
+CRUX_API int         crux_app_pick(crux_app_t* app,
+                                   const char* title,
+                                   const char* const* items,
+                                   size_t count);
+
+// Hotkeys & Ctrl+C interrupt hook (must be called before crux_app_run).
+// Ownership: dtor(user_data) is invoked on app destruction ONLY if the function returns true.
+// Interrupt callback returns true to consume Ctrl+C (stay running), or false to exit.
+// Passing callback == NULL clears any previously registered interrupt handler.
+CRUX_API bool        crux_app_on_interrupt(crux_app_t* app,
+                                           crux_interrupt_cb callback,
+                                           void* user_data,
+                                           crux_user_data_dtor dtor);
+
+// Supported key_spec: "esc", "ctrl+a".."ctrl+z" (except "ctrl+c"), "f1".."f12" (case-insensitive).
+CRUX_API bool        crux_app_bind_key(crux_app_t* app,
+                                       const char* key_spec,
+                                       crux_key_cb callback,
+                                       void* user_data,
+                                       crux_user_data_dtor dtor);
 
 #ifdef __cplusplus
 }

@@ -4,10 +4,14 @@ package crux
 #cgo CFLAGS: -I${SRCDIR}/../../include
 #cgo LDFLAGS: -lcrux
 
+#include <stdlib.h>
+#include <string.h>
 #include "crux/crux_c.h"
 
 extern void cruxGoCmdCallback(crux_ctx_t* ctx, uintptr_t handle);
 extern void cruxGoDtorCallback(uintptr_t handle);
+extern bool cruxGoInterruptCallback(uintptr_t handle);
+extern void cruxGoKeyCallback(uintptr_t handle);
 
 static void crux_go_cmd_trampoline(const crux_ctx_t* ctx, void* user_data) {
 	cruxGoCmdCallback((crux_ctx_t*)ctx, (uintptr_t)user_data);
@@ -15,6 +19,14 @@ static void crux_go_cmd_trampoline(const crux_ctx_t* ctx, void* user_data) {
 
 static void crux_go_dtor_trampoline(void* user_data) {
 	cruxGoDtorCallback((uintptr_t)user_data);
+}
+
+static bool crux_go_interrupt_trampoline(void* user_data) {
+	return cruxGoInterruptCallback((uintptr_t)user_data);
+}
+
+static void crux_go_key_trampoline(void* user_data) {
+	cruxGoKeyCallback((uintptr_t)user_data);
 }
 
 static bool crux_go_register_command(crux_app_t* app,
@@ -26,10 +38,46 @@ static bool crux_go_register_command(crux_app_t* app,
 	                           (void*)handle,
 	                           crux_go_dtor_trampoline);
 }
+
+static bool crux_go_on_interrupt(crux_app_t* app, uintptr_t handle) {
+	return crux_app_on_interrupt(app,
+	                             crux_go_interrupt_trampoline,
+	                             (void*)handle,
+	                             crux_go_dtor_trampoline);
+}
+
+static bool crux_go_bind_key(crux_app_t* app, const char* key_spec, uintptr_t handle) {
+	return crux_app_bind_key(app, key_spec,
+	                         crux_go_key_trampoline,
+	                         (void*)handle,
+	                         crux_go_dtor_trampoline);
+}
+
+static int crux_go_pick(crux_app_t* app,
+                        const char* title,
+                        const char* flat_items,
+                        size_t count) {
+	if (count == 0 || !flat_items) {
+		return -1;
+	}
+	const char** ptrs = (const char**)malloc(count * sizeof(const char*));
+	if (!ptrs) {
+		return -1;
+	}
+	const char* p = flat_items;
+	for (size_t i = 0; i < count; ++i) {
+		ptrs[i] = p;
+		p += strlen(p) + 1;
+	}
+	int idx = crux_app_pick(app, title, ptrs, count);
+	free(ptrs);
+	return idx;
+}
 */
 import "C"
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"runtime"
@@ -71,6 +119,16 @@ type Handler func(ctx *Context)
 type cmdEntry struct {
 	app     *App
 	handler Handler
+}
+
+type interruptEntry struct {
+	app     *App
+	handler func() bool
+}
+
+type keyEntry struct {
+	app     *App
+	handler func()
 }
 
 // Context provides read-only access to parsed command arguments.
@@ -211,6 +269,7 @@ type App struct {
 	ptr          *C.crux_app_t
 	started      bool
 	running      bool
+	inFlight     int
 	closePending bool
 }
 
@@ -250,7 +309,7 @@ func (a *App) Close() error {
 		a.mu.Unlock()
 		return nil
 	}
-	if a.running {
+	if a.running || a.inFlight > 0 {
 		a.closePending = true
 		a.mu.Unlock()
 		return nil
@@ -548,6 +607,193 @@ func (a *App) ClearProgress() error {
 	return nil
 }
 
+// Prompt displays an interactive single-line input prompt (call from command callbacks).
+// Returns (value, true, nil) on submit or ("", false, nil) on cancel.
+func (a *App) Prompt(title, placeholder string) (string, bool, error) {
+	return a.prompt(title, placeholder, false)
+}
+
+// PromptSecret displays a masked password prompt (never logged or saved to history).
+// Returns (value, true, nil) on submit or ("", false, nil) on cancel.
+func (a *App) PromptSecret(title, placeholder string) (string, bool, error) {
+	return a.prompt(title, placeholder, true)
+}
+
+func (a *App) acquireInFlight() (*C.crux_app_t, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ptr == nil || a.closePending {
+		return nil, ErrAppClosed
+	}
+	a.inFlight++
+	return a.ptr, nil
+}
+
+func (a *App) releaseInFlight() {
+	a.mu.Lock()
+	a.inFlight--
+	var toDestroy *C.crux_app_t
+	if a.closePending && !a.running && a.inFlight == 0 && a.ptr != nil {
+		toDestroy = a.ptr
+		a.ptr = nil
+		a.closePending = false
+	}
+	a.mu.Unlock()
+	if toDestroy != nil {
+		C.crux_app_destroy(toDestroy)
+	}
+}
+
+func (a *App) prompt(title, placeholder string, secret bool) (string, bool, error) {
+	if a == nil {
+		return "", false, ErrAppClosed
+	}
+	bTitle, err := toOptionalCBytes(title)
+	if err != nil {
+		return "", false, err
+	}
+	bPh, err := toOptionalCBytes(placeholder)
+	if err != nil {
+		return "", false, err
+	}
+
+	ptr, err := a.acquireInFlight()
+	if err != nil {
+		return "", false, err
+	}
+	defer a.releaseInFlight()
+
+	buf := make([]byte, 16384)
+	if secret {
+		defer clear(buf)
+	}
+	ok := C.crux_app_prompt(
+		ptr,
+		cPtrOrNil(bTitle),
+		cPtrOrNil(bPh),
+		C.bool(secret),
+		(*C.char)(unsafe.Pointer(&buf[0])),
+		C.size_t(len(buf)),
+	)
+	if !ok {
+		return "", false, nil
+	}
+	n := bytes.IndexByte(buf, 0)
+	if n < 0 {
+		n = len(buf)
+	}
+	return string(buf[:n]), true, nil
+}
+
+// Pick displays a selectable list of items (call from command callbacks).
+// Returns (index, true, nil) on submit or (-1, false, nil) on cancel.
+func (a *App) Pick(title string, items []string) (int, bool, error) {
+	if a == nil {
+		return -1, false, ErrAppClosed
+	}
+	bTitle, err := toOptionalCBytes(title)
+	if err != nil {
+		return -1, false, err
+	}
+	totalBytes := 0
+	for _, item := range items {
+		if strings.IndexByte(item, 0) >= 0 {
+			return -1, false, ErrEmbeddedNul
+		}
+		totalBytes += len(item) + 1
+	}
+
+	ptr, err := a.acquireInFlight()
+	if err != nil {
+		return -1, false, err
+	}
+	defer a.releaseInFlight()
+	if len(items) == 0 {
+		return -1, false, nil
+	}
+
+	flat := make([]byte, 0, totalBytes)
+	for _, item := range items {
+		flat = append(flat, item...)
+		flat = append(flat, 0)
+	}
+
+	idx := int(C.crux_go_pick(
+		ptr,
+		cPtrOrNil(bTitle),
+		(*C.char)(unsafe.Pointer(&flat[0])),
+		C.size_t(len(items)),
+	))
+	runtime.KeepAlive(flat)
+	if idx < 0 {
+		return -1, false, nil
+	}
+	return idx, true, nil
+}
+
+// OnInterrupt registers a Ctrl+C handler returning true to consume Ctrl+C or false to exit.
+// Passing nil clears any previously registered interrupt handler. Must be called before Run.
+func (a *App) OnInterrupt(handler func() bool) error {
+	if a == nil {
+		return ErrAppClosed
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ptr == nil || a.closePending {
+		return ErrAppClosed
+	}
+	if a.started {
+		return ErrAlreadyStarted
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if handler == nil {
+		if !C.crux_app_on_interrupt(a.ptr, nil, nil, nil) {
+			return wrapLastError(ErrConfigFailed)
+		}
+		return nil
+	}
+	h := cgo.NewHandle(&interruptEntry{app: a, handler: handler})
+	if !C.crux_go_on_interrupt(a.ptr, C.uintptr_t(h)) {
+		err := wrapLastError(ErrConfigFailed)
+		h.Delete()
+		return err
+	}
+	return nil
+}
+
+// BindKey registers a hotkey callback ("esc", "ctrl+a".."ctrl+z" except "ctrl+c", "f1".."f12").
+// Must be called before Run.
+func (a *App) BindKey(keySpec string, handler func()) error {
+	if a == nil {
+		return ErrAppClosed
+	}
+	if handler == nil {
+		return ErrNilHandler
+	}
+	bSpec, err := toCBytes(keySpec)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ptr == nil || a.closePending {
+		return ErrAppClosed
+	}
+	if a.started {
+		return ErrAlreadyStarted
+	}
+	h := cgo.NewHandle(&keyEntry{app: a, handler: handler})
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !C.crux_go_bind_key(a.ptr, cPtr(bSpec), C.uintptr_t(h)) {
+		err := wrapLastError(ErrConfigFailed)
+		h.Delete()
+		return err
+	}
+	return nil
+}
+
 // Log writes a structured log entry. Thread-safe during Run.
 func (a *App) Log(level LogLevel, source, message string) error {
 	if a == nil {
@@ -618,7 +864,7 @@ func (a *App) Run() (int, error) {
 	a.mu.Lock()
 	a.running = false
 	var toDestroy *C.crux_app_t
-	if a.closePending && a.ptr != nil {
+	if a.closePending && a.inFlight == 0 && a.ptr != nil {
 		toDestroy = a.ptr
 		a.ptr = nil
 		a.closePending = false

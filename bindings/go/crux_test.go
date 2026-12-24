@@ -427,3 +427,83 @@ func TestCrossThreadStopAndConcurrentOutput(t *testing.T) {
 		}
 	})
 }
+
+func TestInteractivePromptPickAndHotkeys(t *testing.T) {
+	app, err := crux.NewApp("InteractiveGo")
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	defer app.Close()
+
+	if err := app.OnInterrupt(func() bool { return true }); err != nil {
+		t.Fatalf("OnInterrupt: %v", err)
+	}
+	if err := app.BindKey("esc", func() {}); err != nil {
+		t.Fatalf("BindKey(esc): %v", err)
+	}
+	if err := app.BindKey("ctrl+k", func() {}); err != nil {
+		t.Fatalf("BindKey(ctrl+k): %v", err)
+	}
+	if err := app.BindKey("F2", func() {}); err != nil {
+		t.Fatalf("BindKey(F2): %v", err)
+	}
+	if err := app.BindKey("ctrl+c", func() {}); !errors.Is(err, crux.ErrConfigFailed) {
+		t.Fatalf("BindKey(ctrl+c): got %v, want ErrConfigFailed", err)
+	}
+	if _, _, err := app.Prompt("bad\x00title", ""); !errors.Is(err, crux.ErrEmbeddedNul) {
+		t.Fatalf("Prompt NUL: got %v, want ErrEmbeddedNul", err)
+	}
+	if _, _, err := app.Pick("ok", []string{"good", "bad\x00item"}); !errors.Is(err, crux.ErrEmbeddedNul) {
+		t.Fatalf("Pick NUL: got %v, want ErrEmbeddedNul", err)
+	}
+
+	var gotUser, gotPass string
+	var gotIdx int
+	var gotOk, cancelOk bool
+	if err := app.Command("wizard", "multi-step wizard", func(_ *crux.Context) {
+		u, ok1, err1 := app.Prompt("User", "alice")
+		if err1 != nil || !ok1 {
+			t.Errorf("Prompt: ok=%v err=%v", ok1, err1)
+			return
+		}
+		gotUser = u
+
+		p, ok2, err2 := app.PromptSecret("Pass", "secret")
+		if err2 != nil || !ok2 {
+			t.Errorf("PromptSecret: ok=%v err=%v", ok2, err2)
+			return
+		}
+		gotPass = p
+
+		idx, ok3, err3 := app.Pick("Site", []string{"T1001", "T1005"})
+		if err3 != nil || !ok3 {
+			t.Errorf("Pick: ok=%v err=%v", ok3, err3)
+			return
+		}
+		gotIdx, gotOk = idx, ok3
+
+		_, ok4, err4 := app.Pick("Cancel", []string{"A", "B"})
+		if err4 != nil {
+			t.Errorf("Pick cancel err=%v", err4)
+			return
+		}
+		cancelOk = ok4
+		app.Stop()
+	}); err != nil {
+		t.Fatalf("Command wizard: %v", err)
+	}
+
+	withPipedStdin(t, func(w *os.File) {
+		_, _ = w.WriteString("wizard\nalice\ns3cr3t\n2\n\n")
+		_ = w.Close()
+		rc, err := app.Run()
+		if err != nil || rc != 0 {
+			t.Fatalf("Run: rc=%d err=%v", rc, err)
+		}
+	})
+
+	if gotUser != "alice" || gotPass != "s3cr3t" || !gotOk || gotIdx != 1 || cancelOk {
+		t.Fatalf("unexpected wizard results: user=%q pass=%q idx=%d ok=%v cancelOk=%v",
+			gotUser, gotPass, gotIdx, gotOk, cancelOk)
+	}
+}

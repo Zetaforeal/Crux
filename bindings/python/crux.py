@@ -10,7 +10,7 @@ import threading
 import weakref
 from enum import IntEnum
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 
 class LogLevel(IntEnum):
@@ -21,6 +21,8 @@ class LogLevel(IntEnum):
 
 
 _CMD_CB_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+_INTERRUPT_CB_TYPE = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p)
+_KEY_CB_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 
 
 def _encode_cstr(value: str) -> bytes:
@@ -44,6 +46,7 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
     c_int = ctypes.c_int
     c_int64 = ctypes.c_int64
     c_double = ctypes.c_double
+    c_size_t = ctypes.c_size_t
 
     specs = (
         ("crux_last_error", [], c_char_p),
@@ -69,6 +72,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("crux_app_clear_status", [c_void_p, c_char_p], None),
         ("crux_app_set_progress", [c_void_p, c_char_p, c_double, c_char_p], None),
         ("crux_app_clear_progress", [c_void_p], None),
+        ("crux_app_prompt", [c_void_p, c_char_p, c_char_p, c_bool, c_char_p, c_size_t], c_bool),
+        ("crux_app_pick", [c_void_p, c_char_p, ctypes.POINTER(c_char_p), c_size_t], c_int),
+        ("crux_app_on_interrupt", [c_void_p, _INTERRUPT_CB_TYPE, c_void_p, c_void_p], c_bool),
+        ("crux_app_bind_key", [c_void_p, c_char_p, _KEY_CB_TYPE, c_void_p, c_void_p], c_bool),
     )
     for name, argtypes, restype in specs:
         fn = getattr(lib, name)
@@ -182,17 +189,25 @@ class App:
         "_handle",
         "_lock",
         "_running",
+        "_in_flight",
         "_close_pending",
         "_handlers",
         "_dispatcher",
+        "_interrupt_handler",
+        "_interrupt_dispatcher",
+        "_key_handlers",
+        "_key_dispatcher",
     )
 
     def __init__(self, name: str = "Crux", *, lib_path: Optional[str] = None) -> None:
         self._lib = _load_library(lib_path)
         self._lock = threading.RLock()
         self._running = False
+        self._in_flight = 0
         self._close_pending = False
         self._handlers: list[Callable[[Context], None]] = []
+        self._interrupt_handler: Optional[Callable[[], bool]] = None
+        self._key_handlers: list[Callable[[], None]] = []
         self._handle: Optional[int] = self._lib.crux_app_create(_encode_cstr(name))
         if not self._handle:
             detail = self.last_error()
@@ -225,6 +240,39 @@ class App:
 
         self._dispatcher = _CMD_CB_TYPE(dispatch)
 
+        def dispatch_interrupt(_user_data: int) -> bool:
+            app = app_ref()
+            if app is None or app._interrupt_handler is None:
+                return False
+            try:
+                return bool(app._interrupt_handler())
+            except BaseException as exc:  # noqa: BLE001
+                try:
+                    msg = str(exc).replace("\x00", "")
+                    app.print_error(f"Interrupt handler failed: {msg}")
+                except BaseException:  # noqa: BLE001
+                    pass
+                return False
+
+        def dispatch_key(user_data: int) -> None:
+            app = app_ref()
+            if app is None:
+                return
+            idx = int(user_data or 0)
+            if idx < 0 or idx >= len(app._key_handlers):
+                return
+            try:
+                app._key_handlers[idx]()
+            except BaseException as exc:  # noqa: BLE001
+                try:
+                    msg = str(exc).replace("\x00", "")
+                    app.print_error(f"Key handler failed: {msg}")
+                except BaseException:  # noqa: BLE001
+                    pass
+
+        self._interrupt_dispatcher = _INTERRUPT_CB_TYPE(dispatch_interrupt)
+        self._key_dispatcher = _KEY_CB_TYPE(dispatch_key)
+
     def __enter__(self) -> App:
         return self
 
@@ -241,7 +289,7 @@ class App:
         with self._lock:
             if not self._handle:
                 return
-            if self._running:
+            if self._running or self._in_flight > 0:
                 self._close_pending = True
                 return
             handle = self._handle
@@ -249,6 +297,8 @@ class App:
             self._close_pending = False
             self._lib.crux_app_destroy(handle)
             self._handlers.clear()
+            self._interrupt_handler = None
+            self._key_handlers.clear()
 
     def _require_open(self) -> int:
         if not self._handle:
@@ -347,6 +397,103 @@ class App:
         with self._lock:
             self._lib.crux_app_clear_progress(self._require_open())
 
+    def prompt(self, title: str, placeholder: str = "", *, secret: bool = False, max_bytes: int = 16384) -> Optional[str]:
+        """Prompt the user for a line of input (call from command callbacks)."""
+        title_b = _encode_cstr(title)
+        ph_b = _encode_cstr(placeholder)
+        with self._lock:
+            if self._close_pending:
+                raise RuntimeError("Crux App has already been closed")
+            handle = self._require_open()
+            self._in_flight += 1
+        buf = ctypes.create_string_buffer(max(2, int(max_bytes)))
+        try:
+            ok = self._lib.crux_app_prompt(handle, title_b, ph_b, bool(secret), buf, len(buf))
+            if not ok:
+                return None
+            return buf.value.decode("utf-8", errors="replace")
+        finally:
+            if secret:
+                ctypes.memset(buf, 0, len(buf))
+            with self._lock:
+                self._in_flight -= 1
+                if self._close_pending and not self._running and self._in_flight == 0:
+                    self.close()
+
+    def prompt_secret(self, title: str, placeholder: str = "", *, max_bytes: int = 16384) -> Optional[str]:
+        """Prompt the user for hidden/masked input (never logged or saved to history)."""
+        return self.prompt(title, placeholder, secret=True, max_bytes=max_bytes)
+
+    def pick(self, title: str, items: Sequence[str]) -> Optional[int]:
+        """Display a selectable list and return the 0-based index, or None if cancelled."""
+        title_b = _encode_cstr(title)
+        encoded = [_encode_cstr(item) for item in items]
+        with self._lock:
+            if self._close_pending:
+                raise RuntimeError("Crux App has already been closed")
+            handle = self._require_open()
+            if not encoded:
+                return None
+            self._in_flight += 1
+        arr = (ctypes.c_char_p * len(encoded))(*encoded)
+        try:
+            idx = self._lib.crux_app_pick(handle, title_b, arr, len(encoded))
+            return None if idx < 0 else int(idx)
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+                if self._close_pending and not self._running and self._in_flight == 0:
+                    self.close()
+
+    def on_interrupt(self, handler: Optional[Callable[[], bool]] = None):
+        """Register a Ctrl+C handler returning True to consume or False to exit."""
+
+        def register(fn: Callable[[], bool]) -> Callable[[], bool]:
+            with self._lock:
+                handle = self._require_open()
+                prev = self._interrupt_handler
+                self._interrupt_handler = fn
+                ok = self._lib.crux_app_on_interrupt(handle, self._interrupt_dispatcher, None, None)
+                if not ok:
+                    detail = self.last_error()
+                    self._interrupt_handler = prev
+                    msg = "Failed to register interrupt handler"
+                    if detail:
+                        msg = f"{msg} ({detail})"
+                    raise RuntimeError(msg)
+            return fn
+
+        if handler is not None:
+            register(handler)
+            return self
+        return register
+
+    def bind_key(self, key_spec: str, handler: Optional[Callable[[], None]] = None):
+        """Bind a custom hotkey ('esc', 'ctrl+a'..'ctrl+z' except 'ctrl+c', 'f1'..'f12')."""
+
+        def register(fn: Callable[[], None]) -> Callable[[], None]:
+            spec_b = _encode_cstr(key_spec)
+            with self._lock:
+                handle = self._require_open()
+                idx = len(self._key_handlers)
+                self._key_handlers.append(fn)
+                ok = self._lib.crux_app_bind_key(
+                    handle, spec_b, self._key_dispatcher, ctypes.c_void_p(idx), None
+                )
+                if not ok:
+                    detail = self.last_error()
+                    self._key_handlers.pop()
+                    msg = f"Failed to bind key: {key_spec!r}"
+                    if detail:
+                        msg = f"{msg} ({detail})"
+                    raise ValueError(msg)
+            return fn
+
+        if handler is not None:
+            register(handler)
+            return self
+        return register
+
     def log(self, level: LogLevel, source: str, message: str) -> None:
         src_b = _encode_cstr(source)
         msg_b = _encode_cstr(message)
@@ -383,5 +530,5 @@ class App:
         finally:
             with self._lock:
                 self._running = False
-                if self._close_pending:
+                if self._close_pending and self._in_flight == 0:
                     self.close()

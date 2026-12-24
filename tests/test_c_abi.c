@@ -72,6 +72,25 @@ static void on_shutdown(const crux_ctx_t* ctx, void* ud) {
     crux_app_stop(app);
 }
 
+static bool on_interrupt_test(void* ud) {
+    (void)ud;
+    return true;
+}
+
+static void on_key_test(void* ud) {
+    (void)ud;
+}
+
+static void on_wizard(const crux_ctx_t* ctx, void* ud) {
+    (void)ctx;
+    crux_app_t* app = (crux_app_t*)ud;
+    char buf[64];
+    CHECK(crux_app_prompt(app, "Secret", "enter", true, buf, sizeof(buf)));
+    CHECK(strcmp(buf, "topsecret") == 0);
+    const char* items[2] = {"First", "Second"};
+    CHECK(crux_app_pick(app, "Pick", items, 2) == 1);
+}
+
 int main(void) {
     crux_app_destroy(NULL);
     crux_app_stop(NULL);
@@ -110,11 +129,22 @@ int main(void) {
         state_dtor));
 
     CHECK(crux_app_command(app, "shutdown", "Stop app via C ABI", on_shutdown, app));
+    CHECK(crux_app_command(app, "wizard", "Interactive test", on_wizard, app));
+
+    test_state_t key_state;
+    memset(&key_state, 0, sizeof(key_state));
+    test_state_t int_state;
+    memset(&int_state, 0, sizeof(int_state));
+    CHECK(crux_app_on_interrupt(app, on_interrupt_test, &int_state, state_dtor));
+    CHECK(crux_app_bind_key(app, "ctrl+k", on_key_test, &key_state, state_dtor));
 
     test_state_t rejected;
     memset(&rejected, 0, sizeof(rejected));
     CHECK(crux_last_error() != NULL);
     CHECK(crux_last_error()[0] == '\0');
+    CHECK(!crux_app_bind_key(app, "ctrl+c", on_key_test, &rejected, state_dtor));
+    CHECK(rejected.destroyed == 0);
+    CHECK(strstr(crux_last_error(), "on_interrupt") != NULL);
     CHECK(!crux_app_command_ex(app, "help", "overwrite attempt", on_check, &rejected, state_dtor));
     CHECK(rejected.destroyed == 0);
     CHECK(strstr(crux_last_error(), "conflicts") != NULL);
@@ -134,7 +164,7 @@ int main(void) {
     /* Feed non-TTY REPL commands through a self-contained pipe so ctest needs no external stdin. */
     int pfd[2] = {-1, -1};
     CHECK(pipe(pfd) == 0);
-    const char* script = "check\ncheck --s world --b false --d 1.25 --i 7\nshutdown\n";
+    const char* script = "check\ncheck --s world --b false --d 1.25 --i 7\nwizard\ntopsecret\n2\nshutdown\n";
     size_t total_len = strlen(script);
     size_t off = 0;
     while (off < total_len) {
@@ -161,6 +191,8 @@ int main(void) {
 
     crux_app_destroy(app);
     CHECK(st.destroyed == 1);
+    CHECK(key_state.destroyed == 1);
+    CHECK(int_state.destroyed == 1);
     CHECK(rejected.destroyed == 0);
 
     remove(log_path);
