@@ -31,13 +31,15 @@ struct OutputSink {
 };
 
 // Parse a command pattern such as: "build <mode: debug|release> <jobs: int(1..32)>"
-std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view pattern);
+std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view pattern,
+                                                         std::string* error_out = nullptr);
 
 // Register a native handler using the concise pattern syntax.
 bool register_pattern(Command_Tree& tree,
                       std::string_view pattern,
                       std::string description,
-                      CommandHandler handler);
+                      CommandHandler handler,
+                      std::string* error_out = nullptr);
 
 void register_external(Command_Tree& tree,
                        const ExternalCommand& cmd,

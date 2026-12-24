@@ -46,6 +46,7 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
     c_double = ctypes.c_double
 
     specs = (
+        ("crux_last_error", [], c_char_p),
         ("crux_app_create", [c_char_p], c_void_p),
         ("crux_app_destroy", [c_void_p], None),
         ("crux_app_run", [c_void_p], c_int),
@@ -190,7 +191,11 @@ class App:
         self._handlers: list[Callable[[Context], None]] = []
         self._handle: Optional[int] = self._lib.crux_app_create(_encode_cstr(name))
         if not self._handle:
-            raise RuntimeError("Failed to create Crux app")
+            detail = self.last_error()
+            msg = "Failed to create Crux app"
+            if detail:
+                msg = f"{msg} ({detail})"
+            raise RuntimeError(msg)
 
         app_ref = weakref.ref(self)
 
@@ -246,6 +251,11 @@ class App:
             raise RuntimeError("Crux App has already been closed")
         return self._handle
 
+    def last_error(self) -> str:
+        """Return the last C ABI error message on the current thread (empty string if none)."""
+        raw = self._lib.crux_last_error()
+        return raw.decode("utf-8", errors="replace") if raw else ""
+
     def set_log_file(self, path: str) -> bool:
         with self._lock:
             return bool(self._lib.crux_app_set_log_file(self._require_open(), _encode_cstr(path)))
@@ -285,8 +295,12 @@ class App:
                     ctypes.c_void_p(idx),
                 )
                 if not ok:
+                    detail = self.last_error()
                     self._handlers.pop()
-                    raise ValueError(f"Failed to register command pattern: {pattern!r}")
+                    msg = f"Failed to register command pattern: {pattern!r}"
+                    if detail:
+                        msg = f"{msg} ({detail})"
+                    raise ValueError(msg)
             return fn
 
         if handler is not None:

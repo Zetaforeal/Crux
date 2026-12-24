@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -330,10 +331,24 @@ func TestFailedRegistrationDoesNotLeakOrCrash(t *testing.T) {
 	if err := app.Command("valid", "desc", nil); !errors.Is(err, crux.ErrNilHandler) {
 		t.Fatalf("nil handler: got %v, want ErrNilHandler", err)
 	}
-	// Empty pattern and protected built-in "quit" must fail registration cleanly.
-	for _, pat := range []string{"", "quit", "bad <unterminated"} {
-		if err := app.Command(pat, "desc", func(_ *crux.Context) {}); !errors.Is(err, crux.ErrInvalidCommand) {
-			t.Errorf("Command(%q): got %v, want ErrInvalidCommand", pat, err)
+	// Empty pattern, protected built-in "quit", and invalid slot syntax must fail with diagnostic detail.
+	cases := []struct {
+		pat  string
+		want string
+	}{
+		{"", "empty"},
+		{"quit", "conflicts"},
+		{"bad <unterminated", "unterminated"},
+		{"bad [--x: bogus=1]", "invalid argument slot"},
+	}
+	for _, tc := range cases {
+		err := app.Command(tc.pat, "desc", func(_ *crux.Context) {})
+		if !errors.Is(err, crux.ErrInvalidCommand) {
+			t.Errorf("Command(%q): got %v, want ErrInvalidCommand", tc.pat, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Command(%q): error %q missing diagnostic %q", tc.pat, err.Error(), tc.want)
 		}
 	}
 }

@@ -94,18 +94,46 @@ App& App::set_console_clear_sink(ConsoleClearSink sink) {
     return *this;
 }
 
-void App::print(const std::string& line) const {
+void App::emit_console_lines(const std::string& text, bool is_error) const {
     std::lock_guard lock(sink_mu_);
-    if (console_sink_) {
-        console_sink_(line, false);
+    if (!console_sink_) {
+        return;
+    }
+    const std::size_t first_nl = text.find('\n');
+    if (first_nl == std::string::npos) {
+        console_sink_(text, is_error);
+        return;
+    }
+
+    std::string segment;
+    std::size_t pos = 0;
+    std::size_t nl = first_nl;
+    while (true) {
+        const std::size_t end = (nl == std::string::npos) ? text.size() : nl;
+        std::size_t len = end - pos;
+        if (len > 0 && text[pos + len - 1] == '\r') {
+            --len;
+        }
+        segment.assign(text.data() + pos, len);
+        console_sink_(segment, is_error);
+        if (nl == std::string::npos) {
+            break;
+        }
+        pos = nl + 1;
+        // Omit spurious empty line after a single trailing '\n' (e.g. "a\nb\n").
+        if (pos == text.size()) {
+            break;
+        }
+        nl = text.find('\n', pos);
     }
 }
 
+void App::print(const std::string& line) const {
+    emit_console_lines(line, false);
+}
+
 void App::print_error(const std::string& line) const {
-    std::lock_guard lock(sink_mu_);
-    if (console_sink_) {
-        console_sink_(line, true);
-    }
+    emit_console_lines(line, true);
 }
 
 void App::clear_console() const {
@@ -118,19 +146,22 @@ void App::clear_console() const {
 App& App::command(std::string_view pattern,
                   std::string description,
                   CommandHandler handler) {
-    if (!register_command(pattern, std::move(description), std::move(handler))) {
-        logger_.warn(name_, "Failed to register command pattern: " + std::string(pattern));
+    std::string err;
+    if (!register_command(pattern, std::move(description), std::move(handler), &err)) {
+        logger_.warn(name_, "Failed to register command pattern '" + std::string(pattern) + "': " + err);
     }
     return *this;
 }
 
 bool App::register_command(std::string_view pattern,
                            std::string description,
-                           CommandHandler handler) {
+                           CommandHandler handler,
+                           std::string* error_out) {
     if (is_running()) {
+        if (error_out) *error_out = "cannot register commands while app is running";
         return false;
     }
-    return register_pattern(tree_, pattern, std::move(description), std::move(handler));
+    return register_pattern(tree_, pattern, std::move(description), std::move(handler), error_out);
 }
 
 App& App::bind(std::vector<std::string> path,

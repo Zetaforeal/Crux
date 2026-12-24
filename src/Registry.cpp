@@ -475,13 +475,30 @@ CommandBuilder make_segment_builder(const PatternSegment& seg) {
 
 } // namespace
 
-std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view pattern) {
-    if (pattern.size() > kMaxPatternBytes) {
+std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view pattern,
+                                                         std::string* error_out) {
+    auto fail = [&](std::string_view prefix, std::string_view detail = {})
+        -> std::optional<std::vector<PatternSegment>> {
+        if (error_out) {
+            error_out->clear();
+            error_out->reserve(prefix.size() + detail.size());
+            error_out->append(prefix);
+            error_out->append(detail);
+        }
         return std::nullopt;
+    };
+    if (pattern.size() > kMaxPatternBytes) {
+        return fail("command pattern exceeds maximum length");
     }
     auto raw_tokens = split_pattern_tokens(trim_sv(pattern));
-    if (!raw_tokens || raw_tokens->empty() || raw_tokens->size() > kMaxPatternDepth) {
-        return std::nullopt;
+    if (!raw_tokens) {
+        return fail("unterminated bracket or quote in command pattern");
+    }
+    if (raw_tokens->empty()) {
+        return fail("command pattern cannot be empty");
+    }
+    if (raw_tokens->size() > kMaxPatternDepth) {
+        return fail("command pattern exceeds maximum token depth");
     }
 
     std::vector<PatternSegment> segments;
@@ -495,31 +512,31 @@ std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view patter
         PatternSegment seg;
         if (tok.front() == '<' || tok.front() == '[') {
             if (i == 0) {
-                return std::nullopt;
+                return fail("command pattern must start with a literal command name");
             }
             auto parsed = parse_arg_slot(tok);
             if (!parsed) {
-                return std::nullopt;
+                return fail("invalid argument slot: ", tok);
             }
             if (parsed->is_named_option) {
                 seen_named = true;
             } else if (seen_named) {
-                return std::nullopt;
+                return fail("positional argument cannot follow named option: ", tok);
             } else if (parsed->is_optional()) {
                 seen_optional = true;
             } else if (seen_optional) {
-                return std::nullopt;
+                return fail("required argument cannot follow optional argument: ", tok);
             }
             if (parsed->type == ArgType::GreedyString && i + 1 != raw_tokens->size()) {
-                return std::nullopt;
+                return fail("greedy argument must be the last token: ", tok);
             }
             if (!declared_names.emplace(parsed->name, true).second) {
-                return std::nullopt;
+                return fail("duplicate argument name: ", parsed->name);
             }
             seg.arg = std::move(*parsed);
         } else {
             if (seen_optional || seen_named) {
-                return std::nullopt;
+                return fail("literal token cannot follow optional or named argument: ", tok);
             }
             seg.literal = std::string(tok);
         }
@@ -531,11 +548,13 @@ std::optional<std::vector<PatternSegment>> parse_pattern(std::string_view patter
 bool register_pattern(Command_Tree& tree,
                       std::string_view pattern,
                       std::string description,
-                      CommandHandler handler) {
+                      CommandHandler handler,
+                      std::string* error_out) {
     if (!handler) {
+        if (error_out) *error_out = "command handler cannot be null";
         return false;
     }
-    auto segments = parse_pattern(pattern);
+    auto segments = parse_pattern(pattern, error_out);
     if (!segments) {
         return false;
     }
@@ -548,6 +567,7 @@ bool register_pattern(Command_Tree& tree,
         --positional_count;
     }
     if (positional_count == 0) {
+        if (error_out) *error_out = "command pattern must start with a literal command name";
         return false;
     }
     named_options.reserve(segments->size() - positional_count);
@@ -568,6 +588,17 @@ bool register_pattern(Command_Tree& tree,
         }
     }
 
+    auto commit_node = [&](CommandBuilder&& root) -> bool {
+        if (!tree.add(std::move(root))) {
+            if (error_out) {
+                *error_out = "command name is invalid or conflicts with an existing/built-in command: " +
+                             (*segments)[0].literal;
+            }
+            return false;
+        }
+        return true;
+    };
+
     const std::size_t last = positional_count - 1;
     if (opt_entries.empty()) {
         CommandBuilder node = make_segment_builder((*segments)[last])
@@ -579,7 +610,7 @@ bool register_pattern(Command_Tree& tree,
         for (std::size_t i = last; i-- > 0;) {
             node = make_segment_builder((*segments)[i]).then(std::move(node));
         }
-        return tree.add(std::move(node));
+        return commit_node(std::move(node));
     }
 
     auto shared_handler = std::make_shared<CommandHandler>(std::move(handler));
@@ -614,7 +645,7 @@ bool register_pattern(Command_Tree& tree,
         node = std::move(parent);
     }
 
-    return tree.add(std::move(node));
+    return commit_node(std::move(node));
 }
 
 void register_external(Command_Tree& tree,

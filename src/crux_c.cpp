@@ -1,7 +1,9 @@
 #include "crux/crux_c.h"
 
+#include <exception>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "crux/App.hpp"
 
@@ -15,6 +17,24 @@ struct crux_ctx {
 };
 
 namespace {
+
+thread_local std::string g_last_error;
+
+void clear_last_error() noexcept {
+    g_last_error.clear();
+}
+
+void set_last_error(std::string_view msg) noexcept {
+    try {
+        g_last_error.assign(msg);
+    } catch (...) {
+        g_last_error.clear();
+    }
+}
+
+void set_last_error(const char* msg) noexcept {
+    set_last_error(std::string_view(msg ? msg : ""));
+}
 
 crux::LogLevel to_cpp_level(crux_log_level_t level) noexcept {
     switch (level) {
@@ -30,10 +50,19 @@ crux::LogLevel to_cpp_level(crux_log_level_t level) noexcept {
 
 extern "C" {
 
+const char* crux_last_error(void) {
+    return g_last_error.c_str();
+}
+
 crux_app_t* crux_app_create(const char* name) {
+    clear_last_error();
     try {
         return new crux_app((name && name[0] != '\0') ? name : "Crux");
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return nullptr;
     } catch (...) {
+        set_last_error("unknown error creating app");
         return nullptr;
     }
 }
@@ -43,10 +72,26 @@ void crux_app_destroy(crux_app_t* app) {
 }
 
 int crux_app_run(crux_app_t* app) {
-    if (!app) return -1;
+    clear_last_error();
+    if (!app) {
+        set_last_error("app must not be null");
+        return -1;
+    }
     try {
-        return app->impl.run();
+        const int rc = app->impl.run();
+        if (rc == 0) {
+            clear_last_error();
+        } else if (rc == -1) {
+            set_last_error("app is already running");
+        } else {
+            set_last_error("app exited with non-zero status");
+        }
+        return rc;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return -1;
     } catch (...) {
+        set_last_error("unknown error running app");
         return -1;
     }
 }
@@ -60,10 +105,22 @@ void crux_app_stop(crux_app_t* app) {
 }
 
 bool crux_app_set_log_file(crux_app_t* app, const char* path) {
-    if (!app || !path) return false;
+    clear_last_error();
+    if (!app || !path) {
+        set_last_error("app and path must not be null");
+        return false;
+    }
     try {
-        return app->impl.logger().set_log_file(path);
+        if (!app->impl.logger().set_log_file(path)) {
+            set_last_error(std::string("failed to open log file: ") + path);
+            return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
     } catch (...) {
+        set_last_error("unknown error setting log file");
         return false;
     }
 }
@@ -77,21 +134,45 @@ void crux_app_set_log_level(crux_app_t* app, crux_log_level_t level) {
 }
 
 bool crux_app_set_history_file(crux_app_t* app, const char* path) {
-    if (!app || !path || app->impl.is_running()) return false;
+    clear_last_error();
+    if (!app || !path) {
+        set_last_error("app and path must not be null");
+        return false;
+    }
+    if (app->impl.is_running()) {
+        set_last_error("cannot set history file while app is running");
+        return false;
+    }
     try {
         app->impl.set_history_file(path);
         return true;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
     } catch (...) {
+        set_last_error("unknown error setting history file");
         return false;
     }
 }
 
 bool crux_app_set_banner(crux_app_t* app, const char* banner_text) {
-    if (!app || !banner_text || app->impl.is_running()) return false;
+    clear_last_error();
+    if (!app || !banner_text) {
+        set_last_error("app and banner_text must not be null");
+        return false;
+    }
+    if (app->impl.is_running()) {
+        set_last_error("cannot set banner while app is running");
+        return false;
+    }
     try {
         app->impl.set_banner(banner_text);
         return true;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
     } catch (...) {
+        set_last_error("unknown error setting banner");
         return false;
     }
 }
@@ -110,43 +191,56 @@ bool crux_app_command_ex(crux_app_t* app,
                          crux_cmd_cb callback,
                          void* user_data,
                          crux_user_data_dtor dtor) {
-    if (!app || !pattern || !callback || app->impl.is_running()) {
+    clear_last_error();
+    if (!app || !pattern || !callback) {
+        set_last_error("app, pattern, and callback must not be null");
         return false;
     }
     try {
         std::string desc = description ? description : "";
+        std::string err;
+        bool ok = false;
 
         // Fast path: no destructor needed, avoid shared_ptr control block allocation.
         if (!dtor || !user_data) {
-            return app->impl.register_command(
+            ok = app->impl.register_command(
                 pattern,
                 std::move(desc),
                 [callback, user_data](const crux::CommandContext& cpp_ctx) {
                     crux_ctx c_ctx{&cpp_ctx};
                     callback(&c_ctx, user_data);
-                });
-        }
-
-        // Adopt user_data ONLY if registration succeeds (prevents double-free on error).
-        auto adopted = std::make_shared<bool>(false);
-        std::shared_ptr<void> owned_data(user_data, [dtor, adopted](void* ptr) {
-            if (*adopted && ptr) {
-                dtor(ptr);
-            }
-        });
-
-        const bool ok = app->impl.register_command(
-            pattern,
-            std::move(desc),
-            [callback, owned_data](const crux::CommandContext& cpp_ctx) {
-                crux_ctx c_ctx{&cpp_ctx};
-                callback(&c_ctx, owned_data.get());
+                },
+                &err);
+        } else {
+            // Adopt user_data ONLY if registration succeeds (prevents double-free on error).
+            auto adopted = std::make_shared<bool>(false);
+            std::shared_ptr<void> owned_data(user_data, [dtor, adopted](void* ptr) {
+                if (*adopted && ptr) {
+                    dtor(ptr);
+                }
             });
-        if (ok) {
-            *adopted = true;
+
+            ok = app->impl.register_command(
+                pattern,
+                std::move(desc),
+                [callback, owned_data](const crux::CommandContext& cpp_ctx) {
+                    crux_ctx c_ctx{&cpp_ctx};
+                    callback(&c_ctx, owned_data.get());
+                },
+                &err);
+            if (ok) {
+                *adopted = true;
+            }
+        }
+        if (!ok) {
+            set_last_error(err.empty() ? std::string_view("failed to register command") : std::string_view(err));
         }
         return ok;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
     } catch (...) {
+        set_last_error("unknown error registering command");
         return false;
     }
 }

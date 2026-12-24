@@ -32,6 +32,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"runtime/cgo"
 	"strings"
 	"sync"
@@ -213,15 +214,26 @@ type App struct {
 	closePending bool
 }
 
+func wrapLastError(sentinel error) error {
+	if p := C.crux_last_error(); p != nil {
+		if msg := C.GoString(p); msg != "" {
+			return fmt.Errorf("%w: %s", sentinel, msg)
+		}
+	}
+	return sentinel
+}
+
 // NewApp creates a new Crux application with the given display name.
 func NewApp(name string) (*App, error) {
 	bName, err := toCBytes(name)
 	if err != nil {
 		return nil, err
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	ptr := C.crux_app_create(cPtr(bName))
 	if ptr == nil {
-		return nil, ErrCreateFailed
+		return nil, wrapLastError(ErrCreateFailed)
 	}
 	return &App{ptr: ptr}, nil
 }
@@ -269,8 +281,10 @@ func (a *App) SetLogFile(path string) error {
 	if a.started {
 		return ErrAlreadyStarted
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if !C.crux_app_set_log_file(a.ptr, cPtr(bPath)) {
-		return ErrConfigFailed
+		return wrapLastError(ErrConfigFailed)
 	}
 	return nil
 }
@@ -314,8 +328,10 @@ func (a *App) SetHistoryFile(path string) error {
 	if a.started {
 		return ErrAlreadyStarted
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if !C.crux_app_set_history_file(a.ptr, cPtr(bPath)) {
-		return ErrConfigFailed
+		return wrapLastError(ErrConfigFailed)
 	}
 	return nil
 }
@@ -338,8 +354,10 @@ func (a *App) SetBanner(text string) error {
 	if a.started {
 		return ErrAlreadyStarted
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if !C.crux_app_set_banner(a.ptr, cPtr(bText)) {
-		return ErrConfigFailed
+		return wrapLastError(ErrConfigFailed)
 	}
 	return nil
 }
@@ -372,9 +390,12 @@ func (a *App) Command(pattern, description string, handler Handler) error {
 	}
 
 	h := cgo.NewHandle(&cmdEntry{app: a, handler: handler})
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if !C.crux_go_register_command(a.ptr, cPtr(bPat), cPtr(bDesc), C.uintptr_t(h)) {
+		err := wrapLastError(ErrInvalidCommand)
 		h.Delete()
-		return fmt.Errorf("%w: %q", ErrInvalidCommand, pattern)
+		return err
 	}
 	return nil
 }
@@ -488,7 +509,15 @@ func (a *App) Run() (int, error) {
 	ptr := a.ptr
 	a.mu.Unlock()
 
-	rc := int(C.crux_app_run(ptr))
+	rc, runErr := func() (int, error) {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		code := int(C.crux_app_run(ptr))
+		if code < 0 {
+			return code, wrapLastError(errors.New("crux: app run failed"))
+		}
+		return code, nil
+	}()
 
 	a.mu.Lock()
 	a.running = false
@@ -503,5 +532,5 @@ func (a *App) Run() (int, error) {
 	if toDestroy != nil {
 		C.crux_app_destroy(toDestroy)
 	}
-	return rc, nil
+	return rc, runErr
 }

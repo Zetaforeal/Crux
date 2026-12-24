@@ -241,5 +241,39 @@ int main() {
         ::close(pfd[1]);
     }
 
+    // 7. Multiline App::print() and App::print_error() split cleanly on '\n' (and strip '\r').
+    {
+        crux::App app("MultilineTest");
+        std::vector<std::pair<std::string, bool>> received;
+        app.set_console_sink([&](const std::string& line, bool is_error) {
+            received.emplace_back(line, is_error);
+        });
+
+        app.print("single");
+        app.print("a\nb");
+        app.print("c\nd\n");
+        app.print("e\r\nf\r\n");
+        app.print("g\n\nh");
+        app.print("\n");
+        app.print_error("err1\nerr2");
+
+        const std::vector<std::pair<std::string, bool>> expected = {
+            {"single", false},
+            {"a", false},
+            {"b", false},
+            {"c", false},
+            {"d", false},
+            {"e", false},
+            {"f", false},
+            {"g", false},
+            {"", false},
+            {"h", false},
+            {"", false},
+            {"err1", true},
+            {"err2", true},
+        };
+        CRUX_CHECK(received == expected);
+    }
+
     return crux::test::finish("test_runtime_safety");
 }

@@ -84,6 +84,13 @@ def main() -> int:
     try:
         tmp = crux.App("RefCycleTest")
         tmp.command("x", "desc", lambda ctx: None)
+        assert tmp.last_error() == ""
+        try:
+            tmp.command("history", "conflict", lambda ctx: None)
+            assert False, "Registering built-in 'history' should fail"
+        except ValueError as exc:
+            assert "conflicts" in str(exc), str(exc)
+            assert "conflicts" in tmp.last_error()
         ref = weakref.ref(tmp)
         tmp.close()
         del tmp

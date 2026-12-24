@@ -21,10 +21,11 @@ All bindings MUST link against the public C11 ABI declared in [`include/crux/cru
 
 Reference implementation: [`bindings/python/crux.py`](../bindings/python/crux.py).
 
-A complete binding must cover all **19** exported `crux_*` symbols:
+A complete binding must cover all **20** exported `crux_*` symbols:
 
 | Category | C11 Symbols |
 | :--- | :--- |
+| **Diagnostics** | `crux_last_error` |
 | **Lifecycle** | `crux_app_create`, `crux_app_destroy`, `crux_app_run`, `crux_app_stop` |
 | **Config & UI** | `crux_app_set_log_file`, `crux_app_set_log_level`, `crux_app_set_history_file`, `crux_app_set_banner` |
 | **Commands** | `crux_app_command`, `crux_app_command_ex` |
@@ -49,6 +50,7 @@ Every binding MUST enforce the following invariants:
 
 2. **`Context` Lifetime & Borrowed String Safety**
    - `const crux_ctx_t*` and any `const char*` returned by `crux_ctx_get_string` are **borrowed** and valid **only during the callback invocation**.
+   - `crux_last_error()` returns a thread-local borrowed `const char*` (empty string `""` when no error) valid only until the next fallible Crux C API call on the same OS thread. In M:N scheduled runtimes (such as Go), pin the OS thread across a fallible C call and the subsequent `crux_last_error()` read.
    - Immediately copy returned strings into host-owned strings.
    - Prevent use-after-free if user code stores the `Context` object past callback return: either invalidate the handle in a `finally`/RAII guard on callback exit, or enforce non-escaping lifetimes at compile time (e.g., Rust `&Context<'_>`).
 

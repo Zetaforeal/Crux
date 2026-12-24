@@ -113,10 +113,16 @@ int main(void) {
 
     test_state_t rejected;
     memset(&rejected, 0, sizeof(rejected));
+    CHECK(crux_last_error() != NULL);
+    CHECK(crux_last_error()[0] == '\0');
     CHECK(!crux_app_command_ex(app, "help", "overwrite attempt", on_check, &rejected, state_dtor));
     CHECK(rejected.destroyed == 0);
+    CHECK(strstr(crux_last_error(), "conflicts") != NULL);
     CHECK(!crux_app_command_ex(app, "bad [--x: bogus=1]", "bad type", on_check, &rejected, state_dtor));
     CHECK(rejected.destroyed == 0);
+    CHECK(strstr(crux_last_error(), "invalid argument slot") != NULL);
+    CHECK(crux_app_set_banner(app, "ClearedAfterSuccess"));
+    CHECK(crux_last_error()[0] == '\0');
 
     /* Feed non-TTY REPL commands through a self-contained pipe so ctest needs no external stdin. */
     int pfd[2] = {-1, -1};

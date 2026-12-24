@@ -38,7 +38,8 @@ public:
 
     bool register_command(std::string_view pattern,
                           std::string description,
-                          CommandHandler handler);
+                          CommandHandler handler,
+                          std::string* error_out = nullptr);
 
     App& bind(std::vector<std::string> path,
               std::vector<std::string> exec_argv,
@@ -67,6 +68,7 @@ public:
 
 private:
     void register_builtins();
+    void emit_console_lines(const std::string& text, bool is_error) const;
 
     std::string name_;
     Logger logger_;

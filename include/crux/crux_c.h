@@ -35,6 +35,11 @@ typedef enum crux_log_level {
 typedef void (*crux_cmd_cb)(const crux_ctx_t* ctx, void* user_data);
 typedef void (*crux_user_data_dtor)(void* user_data);
 
+// Diagnostics (thread-local).
+// Returns the last error message on the current thread, or "" if no error occurred.
+// Returned pointer is borrowed and valid until the next fallible Crux C API call on the same thread.
+CRUX_API const char* crux_last_error(void);
+
 // Lifecycle (crux_app_stop is thread-safe and idempotent, but NOT async-signal-safe)
 CRUX_API crux_app_t* crux_app_create(const char* name);
 CRUX_API void        crux_app_destroy(crux_app_t* app);
