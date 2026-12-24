@@ -124,6 +124,13 @@ int main(void) {
     CHECK(crux_app_set_banner(app, "ClearedAfterSuccess"));
     CHECK(crux_last_error()[0] == '\0');
 
+    crux_app_set_status(app, "phase", "INIT");
+    crux_app_set_progress(app, "Sync", 0.5, "50/100");
+    crux_app_set_progress(app, "Sync", 1.0, NULL);
+    crux_app_clear_progress(app);
+    crux_app_clear_status(app, "phase");
+    crux_app_clear_status(app, NULL);
+
     /* Feed non-TTY REPL commands through a self-contained pipe so ctest needs no external stdin. */
     int pfd[2] = {-1, -1};
     CHECK(pipe(pfd) == 0);

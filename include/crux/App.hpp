@@ -1,16 +1,19 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "crux/Command_History.hpp"
 #include "crux/Command_Tree.hpp"
 #include "crux/Logger.hpp"
+#include "crux/Status.hpp"
 #include "crux/Ui_Plugin.hpp"
 
 namespace crux {
@@ -58,6 +61,13 @@ public:
     void print_error(const std::string& line) const;
     void clear_console() const;
 
+    // Thread-safe live status bar & progress gauge (rendered in-place in TTY mode).
+    void set_status(std::string_view key, std::string_view value);
+    void clear_status(std::string_view key = {});
+    void set_progress(std::string_view label, double ratio, std::string_view detail = {});
+    void clear_progress();
+    StatusSnapshot status_snapshot() const;
+
     Logger& logger() { return logger_; }
     Command_Tree& commands() { return tree_; }
     Command_History& history() { return history_; }
@@ -69,6 +79,7 @@ public:
 private:
     void register_builtins();
     void emit_console_lines(const std::string& text, bool is_error) const;
+    void notify_status_changed();
 
     std::string name_;
     Logger logger_;
@@ -83,6 +94,12 @@ private:
     std::function<void()> stop_callback_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_requested_{false};
+    mutable std::mutex status_mu_;
+    std::vector<std::pair<std::string, std::string>> status_items_;
+    ProgressState progress_;
+    std::mutex status_notify_mu_;
+    std::function<void()> status_notify_;
+    std::atomic<std::uint64_t> status_revision_{0};
 };
 
 } // namespace crux

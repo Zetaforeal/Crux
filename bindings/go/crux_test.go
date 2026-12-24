@@ -307,6 +307,11 @@ func TestEmbeddedNulRejection(t *testing.T) {
 		"PrintError":     app.PrintError("a\x00b"),
 		"LogSource":      app.Log(crux.LogInfo, "src\x00", "msg"),
 		"LogMessage":     app.Log(crux.LogInfo, "src", "msg\x00"),
+		"StatusKey":      app.SetStatus("k\x00", "v"),
+		"StatusVal":      app.SetStatus("k", "v\x00"),
+		"ClearStatus":    app.ClearStatus("k\x00"),
+		"ProgressLabel":  app.SetProgress("l\x00", 0.5, "d"),
+		"ProgressDetail": app.SetProgress("l", 0.5, "d\x00"),
 	}
 	for name, err := range cases {
 		if !errors.Is(err, crux.ErrEmbeddedNul) {
@@ -388,8 +393,12 @@ func TestCrossThreadStopAndConcurrentOutput(t *testing.T) {
 					_ = app.Print(fmt.Sprintf("worker-%d line-%d", id, i))
 					_ = app.PrintError(fmt.Sprintf("worker-%d err-%d", id, i))
 					_ = app.Log(crux.LogInfo, "worker", fmt.Sprintf("id=%d iter=%d", id, i))
+					_ = app.SetStatus("worker", fmt.Sprintf("%d:%d", id, i))
+					_ = app.SetProgress("Running", float64(i)/20.0, fmt.Sprintf("%d/20", i))
 					if i == 10 {
 						_ = app.Clear()
+						_ = app.ClearProgress()
+						_ = app.ClearStatus("worker")
 					}
 				}
 			}(g)

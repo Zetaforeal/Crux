@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -8,6 +9,7 @@
 #include "crux/Command_History.hpp"
 #include "crux/Command_Tree.hpp"
 #include "crux/Logger.hpp"
+#include "crux/Status.hpp"
 #include "crux/Ui_Plugin.hpp"
 
 namespace crux {
@@ -24,6 +26,9 @@ struct TuiHooks {
     std::function<void()> restore_console_sinks;
     std::function<void(std::function<void()>)> set_stop_callback;
     std::function<bool()> should_stop;
+    std::function<std::uint64_t()> status_revision;
+    std::function<StatusSnapshot()> status_snapshot;
+    std::function<void(std::function<void()>)> set_status_notify;
 };
 
 int run_tui(const TuiHooks& hooks);

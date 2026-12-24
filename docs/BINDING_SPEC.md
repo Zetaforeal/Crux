@@ -21,7 +21,7 @@ All bindings MUST link against the public C11 ABI declared in [`include/crux/cru
 
 Reference implementation: [`bindings/python/crux.py`](../bindings/python/crux.py).
 
-A complete binding must cover all **20** exported `crux_*` symbols:
+A complete binding must cover all **24** exported `crux_*` symbols:
 
 | Category | C11 Symbols |
 | :--- | :--- |
@@ -31,6 +31,7 @@ A complete binding must cover all **20** exported `crux_*` symbols:
 | **Commands** | `crux_app_command`, `crux_app_command_ex` |
 | **Context Getters** | `crux_ctx_has`, `crux_ctx_get_int`, `crux_ctx_get_double`, `crux_ctx_get_bool`, `crux_ctx_get_string` |
 | **Output & Logging** | `crux_app_print`, `crux_app_print_error`, `crux_app_clear`, `crux_app_log` |
+| **Status & Progress** | `crux_app_set_status`, `crux_app_clear_status`, `crux_app_set_progress`, `crux_app_clear_progress` |
 
 ### Directory Layout
 
@@ -63,7 +64,7 @@ Every binding MUST enforce the following invariants:
    - C strings are NUL-terminated. Reject any string argument containing `\0` with a clean host-language error instead of silently truncating it.
 
 5. **Thread Safety & Lifecycle Guards**
-   - `crux_app_run` blocks the calling thread; `crux_app_stop`, `crux_app_print`, `crux_app_print_error`, `crux_app_clear`, and `crux_app_log` are thread-safe and may be called concurrently from background threads while `run()` is active.
+   - `crux_app_run` blocks the calling thread; `crux_app_stop`, `crux_app_print`, `crux_app_print_error`, `crux_app_clear`, `crux_app_log`, `crux_app_set_status`, `crux_app_clear_status`, `crux_app_set_progress`, and `crux_app_clear_progress` are thread-safe and may be called concurrently from background threads while `run()` is active.
    - Guard against double-close, use-after-close, and destroying `App` while `run()` is still executing (defer destruction until `run()` returns, or reject safely).
    - Configuration (`set_log_file`, `set_history_file`, `set_banner`, `command*`) must only be called before `run()`.
 
@@ -89,7 +90,7 @@ Must run headlessly (piped stdin, no TTY required) and verify:
 - Exception / panic thrown inside a command callback does NOT crash the process
 - Embedded `\0` byte in command patterns, arguments, or output is rejected cleanly
 - Cross-thread `app.stop()` wakes a blocked non-TTY `app.run()` promptly
-- Cross-thread `print` / `log` calls during `app.run()` do not race or crash
+- Cross-thread `print` / `log` / `set_status` / `set_progress` calls during `app.run()` do not race or crash
 - **CI**: Both **Linux (`x86_64`)** and **macOS (`arm64`)** jobs in `.github/workflows/ci.yml` pass with zero warnings.
 
 ---
@@ -107,7 +108,7 @@ Before opening a PR, the contributor (or their AI agent) MUST run and verify all
 - [ ] **No unwind across FFI**: all exceptions/panics are caught before returning to C (`crux_cmd_cb` and `dtor`).
 - [ ] **No UAF / memory leaks**: `Context` cannot outlive the callback; failed `crux_app_command_ex` frees `user_data`; no GC premature collection or reference cycles.
 - [ ] **Input & path safety**: embedded NUL bytes rejected; shared-library loading rejects unexpected symlinks/invalid paths.
-- [ ] **Concurrency safety**: calling `stop()`, `print()`, `print_error()`, `clear()`, or `log()` from another thread during `run()` is race-free; `close()`/`destroy()` cannot race with an active `run()`.
+- [ ] **Concurrency safety**: calling `stop()`, `print()`, `print_error()`, `clear()`, `log()`, `set_status()`, `clear_status()`, `set_progress()`, or `clear_progress()` from another thread during `run()` is race-free; `close()`/`destroy()` cannot race with an active `run()`.
 
 ### Audit 3: Conciseness & Redundancy Audit
 - [ ] **Zero AI slop / dead code**: no unused helpers, redundant wrapper layers, speculative abstractions, or commented-out blocks.

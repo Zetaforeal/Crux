@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cerrno>
 #include <exception>
 #include <fcntl.h>
@@ -18,6 +19,11 @@
 namespace crux {
 
 namespace {
+
+constexpr std::size_t kMaxStatusItems = 32;
+constexpr std::size_t kMaxStatusKeyBytes = 64;
+constexpr std::size_t kMaxStatusValBytes = 128;
+constexpr std::size_t kMaxProgressTextBytes = 128;
 
 std::string join_segments(const std::vector<PatternSegment>& segments) {
     std::string out;
@@ -141,6 +147,117 @@ void App::clear_console() const {
     if (console_clear_sink_) {
         console_clear_sink_();
     }
+}
+
+void App::notify_status_changed() {
+    status_revision_.fetch_add(1, std::memory_order_seq_cst);
+    std::lock_guard lock(status_notify_mu_);
+    if (status_notify_) {
+        status_notify_();
+    }
+}
+
+void App::set_status(std::string_view key, std::string_view value) {
+    std::string safe_key = detail::sanitize_text(key, true, false, kMaxStatusKeyBytes);
+    if (safe_key.empty()) {
+        return;
+    }
+    std::string safe_val = detail::sanitize_text(value, true, false, kMaxStatusValBytes);
+
+    bool changed = false;
+    {
+        std::lock_guard lock(status_mu_);
+        bool found = false;
+        for (auto& [k, v] : status_items_) {
+            if (k == safe_key) {
+                found = true;
+                if (v != safe_val) {
+                    v = std::move(safe_val);
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if (!found && status_items_.size() < kMaxStatusItems) {
+            status_items_.emplace_back(std::move(safe_key), std::move(safe_val));
+            changed = true;
+        }
+    }
+    if (changed) {
+        notify_status_changed();
+    }
+}
+
+void App::clear_status(std::string_view key) {
+    const bool clear_all = key.empty();
+    std::string safe_key = clear_all ? std::string{} : detail::sanitize_text(key, true, false, kMaxStatusKeyBytes);
+
+    bool changed = false;
+    {
+        std::lock_guard lock(status_mu_);
+        if (clear_all) {
+            if (!status_items_.empty()) {
+                status_items_.clear();
+                changed = true;
+            }
+        } else {
+            for (auto it = status_items_.begin(); it != status_items_.end(); ++it) {
+                if (it->first == safe_key) {
+                    status_items_.erase(it);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (changed) {
+        notify_status_changed();
+    }
+}
+
+void App::set_progress(std::string_view label, double ratio, std::string_view detail_text) {
+    const float clamped = std::isnan(ratio) ? 0.0f : static_cast<float>(std::clamp(ratio, 0.0, 1.0));
+    std::string safe_label = detail::sanitize_text(label, true, false, kMaxProgressTextBytes);
+    std::string safe_detail = detail::sanitize_text(detail_text, true, false, kMaxProgressTextBytes);
+
+    bool changed = false;
+    {
+        std::lock_guard lock(status_mu_);
+        if (!progress_.active || progress_.ratio != clamped ||
+            progress_.label != safe_label || progress_.detail != safe_detail) {
+            progress_.active = true;
+            progress_.label = std::move(safe_label);
+            progress_.ratio = clamped;
+            progress_.detail = std::move(safe_detail);
+            changed = true;
+        }
+    }
+    if (changed) {
+        notify_status_changed();
+    }
+}
+
+void App::clear_progress() {
+    bool changed = false;
+    {
+        std::lock_guard lock(status_mu_);
+        if (progress_.active) {
+            progress_ = ProgressState{};
+            changed = true;
+        }
+    }
+    if (changed) {
+        notify_status_changed();
+    }
+}
+
+StatusSnapshot App::status_snapshot() const {
+    std::lock_guard lock(status_mu_);
+    return StatusSnapshot{
+        .revision = status_revision_.load(std::memory_order_seq_cst),
+        .items = status_items_,
+        .progress = progress_,
+    };
 }
 
 App& App::command(std::string_view pattern,
@@ -388,6 +505,11 @@ int App::run() {
         stop_callback_ = std::move(cb);
     };
 
+    auto set_status_notify_cb = [this](std::function<void()> cb) {
+        std::lock_guard lock(status_notify_mu_);
+        status_notify_ = std::move(cb);
+    };
+
     int rc = 0;
     if (::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO)) {
         ConsoleSink saved_sink;
@@ -403,12 +525,14 @@ int App::run() {
         };
         struct SinkGuard {
             decltype(set_stop_cb)& clear_stop;
+            decltype(set_status_notify_cb)& clear_status_notify;
             decltype(restore_sinks)& fn;
             ~SinkGuard() {
                 clear_stop(nullptr);
+                clear_status_notify(nullptr);
                 fn();
             }
-        } guard{set_stop_cb, restore_sinks};
+        } guard{set_stop_cb, set_status_notify_cb, restore_sinks};
 
         TuiHooks hooks{
             .app_name = name_,
@@ -422,6 +546,9 @@ int App::run() {
             .restore_console_sinks = restore_sinks,
             .set_stop_callback = set_stop_cb,
             .should_stop = [this]() { return stop_requested_.load(std::memory_order_acquire); },
+            .status_revision = [this]() { return status_revision_.load(std::memory_order_seq_cst); },
+            .status_snapshot = [this]() { return status_snapshot(); },
+            .set_status_notify = set_status_notify_cb,
         };
         rc = run_tui(hooks);
     } else {

@@ -310,4 +310,41 @@ void crux_app_log(crux_app_t* app,
     }
 }
 
+void crux_app_set_status(crux_app_t* app, const char* key, const char* value) {
+    if (!app || !key || !value) return;
+    try {
+        app->impl.set_status(key, value);
+    } catch (...) {
+    }
+}
+
+void crux_app_clear_status(crux_app_t* app, const char* key) {
+    if (!app) return;
+    try {
+        app->impl.clear_status(key ? std::string_view(key) : std::string_view{});
+    } catch (...) {
+    }
+}
+
+void crux_app_set_progress(crux_app_t* app,
+                           const char* label,
+                           double ratio,
+                           const char* detail) {
+    if (!app) return;
+    try {
+        app->impl.set_progress(label ? std::string_view(label) : std::string_view{},
+                               ratio,
+                               detail ? std::string_view(detail) : std::string_view{});
+    } catch (...) {
+    }
+}
+
+void crux_app_clear_progress(crux_app_t* app) {
+    if (!app) return;
+    try {
+        app->impl.clear_progress();
+    } catch (...) {
+    }
+}
+
 } // extern "C"

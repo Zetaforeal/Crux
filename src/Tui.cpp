@@ -258,7 +258,7 @@ int run_tui(const TuiHooks& hooks) {
 
     std::atomic<bool> redraw_pending{false};
     auto request_redraw = [&] {
-        if (!redraw_pending.exchange(true, std::memory_order_acq_rel)) {
+        if (!redraw_pending.exchange(true, std::memory_order_seq_cst)) {
             screen.PostEvent(Event::Custom);
         }
     };
@@ -318,6 +318,7 @@ int run_tui(const TuiHooks& hooks) {
     struct TuiCleanup {
         Logger* logger;
         const std::function<void(std::function<void()>)>& set_stop_callback;
+        const std::function<void(std::function<void()>)>& set_status_notify;
         const std::function<void()>& restore_console_sinks;
         std::mutex& queue_mu;
         std::condition_variable& queue_cv;
@@ -328,6 +329,9 @@ int run_tui(const TuiHooks& hooks) {
         ~TuiCleanup() {
             if (set_stop_callback) {
                 set_stop_callback(nullptr);
+            }
+            if (set_status_notify) {
+                set_status_notify(nullptr);
             }
             logger->set_listener(nullptr);
             {
@@ -343,7 +347,7 @@ int run_tui(const TuiHooks& hooks) {
                 restore_console_sinks();
             }
         }
-    } cleanup{hooks.logger, hooks.set_stop_callback, hooks.restore_console_sinks, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
+    } cleanup{hooks.logger, hooks.set_stop_callback, hooks.set_status_notify, hooks.restore_console_sinks, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
 
     if (hooks.should_stop && hooks.should_stop()) {
         return 0;
@@ -369,6 +373,14 @@ int run_tui(const TuiHooks& hooks) {
     hooks.logger->set_listener([&](const LogEntry&) {
         request_redraw();
     });
+
+    if (hooks.set_status_notify) {
+        hooks.set_status_notify([&] {
+            request_redraw();
+        });
+    }
+
+    StatusSnapshot cached_status;
 
     worker = std::thread([&] {
         while (true) {
@@ -398,7 +410,7 @@ int run_tui(const TuiHooks& hooks) {
     });
 
     auto component = Renderer([&] {
-        redraw_pending.store(false, std::memory_order_release);
+        redraw_pending.store(false, std::memory_order_seq_cst);
 
         const ParseResult& analysis = get_analysis();
         const Dimensions term_dim = Terminal::Size();
@@ -473,6 +485,52 @@ int run_tui(const TuiHooks& hooks) {
 
         for (auto& drawer : collect_slot(UiSlot::Drawer)) {
             body.push_back(std::move(drawer));
+        }
+
+        if (hooks.status_revision && hooks.status_snapshot) {
+            const std::uint64_t rev = hooks.status_revision();
+            if (rev != cached_status.revision) {
+                cached_status = hooks.status_snapshot();
+            }
+        }
+
+        if (!cached_status.items.empty()) {
+            Elements badges;
+            badges.reserve(cached_status.items.size() * 2 + 1);
+            badges.push_back(text("  "));
+            for (std::size_t i = 0; i < cached_status.items.size(); ++i) {
+                if (i > 0) {
+                    badges.push_back(text("  "));
+                }
+                const auto& [k, v] = cached_status.items[i];
+                badges.push_back(hbox({
+                    text("[") | color(Color::GrayDark),
+                    text(k) | color(Color::GrayLight),
+                    text(": ") | color(Color::GrayDark),
+                    text(v) | color(Color::CyanLight) | bold,
+                    text("]") | color(Color::GrayDark),
+                }));
+            }
+            body.push_back(hbox(std::move(badges)));
+        }
+
+        if (cached_status.progress.active) {
+            const auto& prog = cached_status.progress;
+            const int pct = static_cast<int>(prog.ratio * 100.0f + 0.5f);
+            const Color bar_color = (pct >= 100) ? Color::GreenLight : Color::CyanLight;
+            Elements row;
+            row.reserve(6);
+            row.push_back(text("  "));
+            if (!prog.label.empty()) {
+                row.push_back(text(prog.label) | color(Color::White) | bold);
+                row.push_back(text("  "));
+            }
+            row.push_back(gauge(prog.ratio) | color(bar_color) | size(WIDTH, EQUAL, 24));
+            row.push_back(text(" " + std::to_string(pct) + "%") | color(bar_color) | bold);
+            if (!prog.detail.empty()) {
+                row.push_back(text("  " + prog.detail) | color(Color::GrayLight));
+            }
+            body.push_back(hbox(std::move(row)));
         }
 
         const std::vector<Suggestion>& active_list =

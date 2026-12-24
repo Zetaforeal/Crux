@@ -85,6 +85,16 @@ def main() -> int:
         tmp = crux.App("RefCycleTest")
         tmp.command("x", "desc", lambda ctx: None)
         assert tmp.last_error() == ""
+        tmp.set_status("phase", "READY")
+        tmp.set_progress("Build", 0.42, "42/100")
+        tmp.clear_progress()
+        tmp.clear_status("phase")
+        tmp.clear_status()
+        try:
+            tmp.set_status("bad\x00key", "v")
+            assert False, "Embedded NUL in set_status should raise ValueError"
+        except ValueError:
+            pass
         try:
             tmp.command("history", "conflict", lambda ctx: None)
             assert False, "Registering built-in 'history' should fail"

@@ -452,6 +452,102 @@ func (a *App) Clear() error {
 	return nil
 }
 
+// SetStatus sets or updates a live status bar badge. Thread-safe during Run.
+func (a *App) SetStatus(key, value string) error {
+	if a == nil {
+		return ErrAppClosed
+	}
+	bKey, err := toCBytes(key)
+	if err != nil {
+		return err
+	}
+	bVal, err := toCBytes(value)
+	if err != nil {
+		return err
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.ptr == nil {
+		return ErrAppClosed
+	}
+	C.crux_app_set_status(a.ptr, cPtr(bKey), cPtr(bVal))
+	return nil
+}
+
+func toOptionalCBytes(s string) ([]byte, error) {
+	if s == "" {
+		return nil, nil
+	}
+	return toCBytes(s)
+}
+
+func cPtrOrNil(b []byte) *C.char {
+	if len(b) == 0 {
+		return nil
+	}
+	return (*C.char)(unsafe.Pointer(&b[0]))
+}
+
+// ClearStatus removes a status badge by key, or clears all badges if key is "".
+// Thread-safe during Run.
+func (a *App) ClearStatus(key string) error {
+	if a == nil {
+		return ErrAppClosed
+	}
+	bKey, err := toOptionalCBytes(key)
+	if err != nil {
+		return err
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.ptr == nil {
+		return ErrAppClosed
+	}
+	C.crux_app_clear_status(a.ptr, cPtrOrNil(bKey))
+	return nil
+}
+
+// SetProgress displays or updates the live progress gauge (ratio clamped to [0, 1]).
+// Thread-safe during Run.
+func (a *App) SetProgress(label string, ratio float64, detail string) error {
+	if a == nil {
+		return ErrAppClosed
+	}
+	bLabel, err := toOptionalCBytes(label)
+	if err != nil {
+		return err
+	}
+	bDetail, err := toOptionalCBytes(detail)
+	if err != nil {
+		return err
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.ptr == nil {
+		return ErrAppClosed
+	}
+	C.crux_app_set_progress(a.ptr, cPtrOrNil(bLabel), C.double(ratio), cPtrOrNil(bDetail))
+	return nil
+}
+
+// ClearProgress hides the live progress gauge. Thread-safe during Run.
+func (a *App) ClearProgress() error {
+	if a == nil {
+		return ErrAppClosed
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.ptr == nil {
+		return ErrAppClosed
+	}
+	C.crux_app_clear_progress(a.ptr)
+	return nil
+}
+
 // Log writes a structured log entry. Thread-safe during Run.
 func (a *App) Log(level LogLevel, source, message string) error {
 	if a == nil {

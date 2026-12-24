@@ -85,6 +85,17 @@ CRUX_API void        crux_app_log(crux_app_t* app,
                                   const char* source,
                                   const char* message);
 
+// Live status bar & progress gauge (thread-safe during crux_app_run; no-op in non-TTY mode).
+// Passing NULL or "" to crux_app_clear_status clears all status entries.
+// ratio is clamped to [0.0, 1.0] (NaN -> 0.0); label and detail may be NULL.
+CRUX_API void        crux_app_set_status(crux_app_t* app, const char* key, const char* value);
+CRUX_API void        crux_app_clear_status(crux_app_t* app, const char* key);
+CRUX_API void        crux_app_set_progress(crux_app_t* app,
+                                           const char* label,
+                                           double ratio,
+                                           const char* detail);
+CRUX_API void        crux_app_clear_progress(crux_app_t* app);
+
 #ifdef __cplusplus
 }
 #endif

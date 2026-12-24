@@ -65,6 +65,10 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("crux_app_print_error", [c_void_p, c_char_p], None),
         ("crux_app_clear", [c_void_p], None),
         ("crux_app_log", [c_void_p, c_int, c_char_p, c_char_p], None),
+        ("crux_app_set_status", [c_void_p, c_char_p, c_char_p], None),
+        ("crux_app_clear_status", [c_void_p, c_char_p], None),
+        ("crux_app_set_progress", [c_void_p, c_char_p, c_double, c_char_p], None),
+        ("crux_app_clear_progress", [c_void_p], None),
     )
     for name, argtypes, restype in specs:
         fn = getattr(lib, name)
@@ -321,6 +325,27 @@ class App:
     def clear(self) -> None:
         with self._lock:
             self._lib.crux_app_clear(self._require_open())
+
+    def set_status(self, key: str, value: str) -> None:
+        key_b = _encode_cstr(key)
+        val_b = _encode_cstr(value)
+        with self._lock:
+            self._lib.crux_app_set_status(self._require_open(), key_b, val_b)
+
+    def clear_status(self, key: str = "") -> None:
+        key_b = _encode_cstr(key)
+        with self._lock:
+            self._lib.crux_app_clear_status(self._require_open(), key_b)
+
+    def set_progress(self, label: str, ratio: float, detail: str = "") -> None:
+        label_b = _encode_cstr(label)
+        detail_b = _encode_cstr(detail)
+        with self._lock:
+            self._lib.crux_app_set_progress(self._require_open(), label_b, float(ratio), detail_b)
+
+    def clear_progress(self) -> None:
+        with self._lock:
+            self._lib.crux_app_clear_progress(self._require_open())
 
     def log(self, level: LogLevel, source: str, message: str) -> None:
         src_b = _encode_cstr(source)

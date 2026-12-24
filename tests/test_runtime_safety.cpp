@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -273,6 +274,61 @@ int main() {
             {"err2", true},
         };
         CRUX_CHECK(received == expected);
+    }
+
+    // 8. Status bar & progress gauge state, clamping, sanitization, and concurrent access.
+    {
+        crux::App app("StatusProgressTest");
+        auto snap0 = app.status_snapshot();
+        CRUX_CHECK(snap0.items.empty());
+        CRUX_CHECK(!snap0.progress.active);
+
+        app.set_status("phase", "RUNNING");
+        app.set_status("track", "T1001\x1b[31m\nMain");
+        app.set_status("phase", "DONE");
+        auto snap1 = app.status_snapshot();
+        CRUX_CHECK(snap1.items.size() == 2);
+        CRUX_CHECK(snap1.items[0].first == "phase" && snap1.items[0].second == "DONE");
+        CRUX_CHECK(snap1.items[1].first == "track" && snap1.items[1].second == "T1001 Main");
+        CRUX_CHECK(snap1.revision > snap0.revision);
+
+        // No-op update must not bump revision
+        app.set_status("phase", "DONE");
+        CRUX_CHECK(app.status_snapshot().revision == snap1.revision);
+
+        app.clear_status("phase");
+        CRUX_CHECK(app.status_snapshot().items.size() == 1);
+        app.clear_status();
+        CRUX_CHECK(app.status_snapshot().items.empty());
+
+        app.set_progress("Uploading", 1.5, "100/100");
+        auto snap_hi = app.status_snapshot();
+        CRUX_CHECK(snap_hi.progress.active);
+        CRUX_CHECK(snap_hi.progress.ratio == 1.0f);
+
+        app.set_progress("Reset", -0.5, "");
+        CRUX_CHECK(app.status_snapshot().progress.ratio == 0.0f);
+
+        app.set_progress("NaN", std::numeric_limits<double>::quiet_NaN(), "bad");
+        CRUX_CHECK(app.status_snapshot().progress.ratio == 0.0f);
+
+        app.clear_progress();
+        CRUX_CHECK(!app.status_snapshot().progress.active);
+
+        std::thread t1([&] {
+            for (int i = 0; i < 200; ++i) {
+                app.set_status("worker", std::to_string(i));
+                app.set_progress("Run", static_cast<double>(i) / 200.0, std::to_string(i));
+            }
+        });
+        std::thread t2([&] {
+            for (int i = 0; i < 200; ++i) {
+                auto s = app.status_snapshot();
+                CRUX_CHECK(s.progress.ratio >= 0.0f && s.progress.ratio <= 1.0f);
+            }
+        });
+        t1.join();
+        t2.join();
     }
 
     return crux::test::finish("test_runtime_safety");
