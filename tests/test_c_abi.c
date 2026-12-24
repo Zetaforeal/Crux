@@ -66,8 +66,15 @@ static void on_check(const crux_ctx_t* ctx, void* ud) {
     crux_app_log(st->app, CRUX_LOG_INFO, "c_test", "logged_from_c11");
 }
 
+static void on_shutdown(const crux_ctx_t* ctx, void* ud) {
+    (void)ctx;
+    crux_app_t* app = (crux_app_t*)ud;
+    crux_app_stop(app);
+}
+
 int main(void) {
     crux_app_destroy(NULL);
+    crux_app_stop(NULL);
     CHECK(crux_app_run(NULL) != 0);
     CHECK(!crux_app_set_banner(NULL, "x"));
     CHECK(!crux_app_command(NULL, "a", "d", on_check, NULL));
@@ -102,6 +109,8 @@ int main(void) {
         &st,
         state_dtor));
 
+    CHECK(crux_app_command(app, "shutdown", "Stop app via C ABI", on_shutdown, app));
+
     test_state_t rejected;
     memset(&rejected, 0, sizeof(rejected));
     CHECK(!crux_app_command_ex(app, "help", "overwrite attempt", on_check, &rejected, state_dtor));
@@ -112,7 +121,7 @@ int main(void) {
     /* Feed non-TTY REPL commands through a self-contained pipe so ctest needs no external stdin. */
     int pfd[2] = {-1, -1};
     CHECK(pipe(pfd) == 0);
-    const char* script = "check\ncheck --s world --b false --d 1.25 --i 7\nquit\n";
+    const char* script = "check\ncheck --s world --b false --d 1.25 --i 7\nshutdown\n";
     size_t total_len = strlen(script);
     size_t off = 0;
     while (off < total_len) {

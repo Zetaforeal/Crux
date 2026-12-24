@@ -51,6 +51,14 @@ int crux_app_run(crux_app_t* app) {
     }
 }
 
+void crux_app_stop(crux_app_t* app) {
+    if (!app) return;
+    try {
+        app->impl.stop();
+    } catch (...) {
+    }
+}
+
 bool crux_app_set_log_file(crux_app_t* app, const char* path) {
     if (!app || !path) return false;
     try {

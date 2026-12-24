@@ -49,6 +49,7 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("crux_app_create", [c_char_p], c_void_p),
         ("crux_app_destroy", [c_void_p], None),
         ("crux_app_run", [c_void_p], c_int),
+        ("crux_app_stop", [c_void_p], None),
         ("crux_app_set_log_file", [c_void_p, c_char_p], c_bool),
         ("crux_app_set_log_level", [c_void_p, c_int], None),
         ("crux_app_set_history_file", [c_void_p, c_char_p], c_bool),
@@ -325,6 +326,13 @@ class App:
     def log_error(self, source: str, message: str) -> None:
         self.log(LogLevel.ERROR, source, message)
 
+    def stop(self) -> None:
+        """Request graceful exit of an active run() loop (thread-safe, idempotent)."""
+        with self._lock:
+            handle = self._handle
+            if handle:
+                self._lib.crux_app_stop(handle)
+
     def run(self) -> int:
         with self._lock:
             handle = self._require_open()
@@ -336,6 +344,5 @@ class App:
         finally:
             with self._lock:
                 self._running = False
-                should_close = self._close_pending
-            if should_close:
-                self.close()
+                if self._close_pending:
+                    self.close()

@@ -34,10 +34,17 @@ def _run_child_repl() -> int:
             app.close()
             results.append(("reclose_survived", True))
 
+        @app.command("shutdown", "stops app via app.stop()")
+        def cmd_shutdown(ctx: crux.Context) -> None:
+            results.append(("shutdown", True))
+            app.stop()
+
         rc = app.run()
         assert rc == 0, f"Unexpected rc={rc}"
 
-    assert results == [("a", 9), ("reclose_survived", True)], results
+    # Idempotent stop() after close() must not raise
+    app.stop()
+    assert results == [("a", 9), ("reclose_survived", True), ("shutdown", True)], results
     assert len(escaped_ctx) == 1
     try:
         escaped_ctx[0].get_int("v")
@@ -89,7 +96,7 @@ def main() -> int:
     env["CRUX_TEST_CHILD"] = "1"
     proc = subprocess.run(
         [sys.executable, str(Path(__file__).resolve())],
-        input="a --v 9\nboom\nreclose\nquit\n",
+        input="a --v 9\nboom\nreclose\nshutdown\n",
         text=True,
         capture_output=True,
         env=env,

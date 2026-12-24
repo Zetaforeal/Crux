@@ -35,10 +35,11 @@ typedef enum crux_log_level {
 typedef void (*crux_cmd_cb)(const crux_ctx_t* ctx, void* user_data);
 typedef void (*crux_user_data_dtor)(void* user_data);
 
-// Lifecycle
+// Lifecycle (crux_app_stop is thread-safe and idempotent, but NOT async-signal-safe)
 CRUX_API crux_app_t* crux_app_create(const char* name);
 CRUX_API void        crux_app_destroy(crux_app_t* app);
 CRUX_API int         crux_app_run(crux_app_t* app);
+CRUX_API void        crux_app_stop(crux_app_t* app);
 
 // Configuration & UI (must be called before crux_app_run)
 CRUX_API bool        crux_app_set_log_file(crux_app_t* app, const char* path);

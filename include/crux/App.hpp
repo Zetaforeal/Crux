@@ -62,6 +62,8 @@ public:
     Command_History& history() { return history_; }
 
     int run();
+    // Thread-safe and idempotent; NOT async-signal-safe (do not call from a POSIX signal handler).
+    void stop();
 
 private:
     void register_builtins();
@@ -75,7 +77,10 @@ private:
     ConsoleSink console_sink_;
     ConsoleClearSink console_clear_sink_;
     std::vector<std::unique_ptr<UiPlugin>> plugins_;
+    std::mutex stop_mu_;
+    std::function<void()> stop_callback_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> stop_requested_{false};
 };
 
 } // namespace crux

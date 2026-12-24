@@ -22,6 +22,8 @@ struct TuiHooks {
     std::function<void(std::function<void(const std::string&, bool)>)> set_console_sink;
     std::function<void(std::function<void()>)> set_console_clear_sink;
     std::function<void()> restore_console_sinks;
+    std::function<void(std::function<void()>)> set_stop_callback;
+    std::function<bool()> should_stop;
 };
 
 int run_tui(const TuiHooks& hooks);

@@ -12,6 +12,7 @@
 
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/event.hpp>
+#include <ftxui/component/loop.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/terminal.hpp>
@@ -300,6 +301,54 @@ int run_tui(const TuiHooks& hooks) {
         request_redraw();
     };
 
+    std::mutex queue_mu;
+    std::condition_variable queue_cv;
+    std::deque<std::string> cmd_queue;
+    bool worker_stop = false;
+    std::atomic<bool> exit_posted{false};
+    std::thread worker;
+
+    auto trigger_exit = [&]() {
+        if (!exit_posted.exchange(true, std::memory_order_acq_rel)) {
+            screen.Exit();
+        }
+    };
+
+    // Constructed BEFORE registering callbacks or spawning worker so exceptions always unwind safely.
+    struct TuiCleanup {
+        Logger* logger;
+        const std::function<void(std::function<void()>)>& set_stop_callback;
+        const std::function<void()>& restore_console_sinks;
+        std::mutex& queue_mu;
+        std::condition_variable& queue_cv;
+        std::deque<std::string>& cmd_queue;
+        bool& worker_stop;
+        std::thread& worker;
+
+        ~TuiCleanup() {
+            if (set_stop_callback) {
+                set_stop_callback(nullptr);
+            }
+            logger->set_listener(nullptr);
+            {
+                std::lock_guard lock(queue_mu);
+                worker_stop = true;
+                cmd_queue.clear();
+            }
+            queue_cv.notify_one();
+            if (worker.joinable()) {
+                worker.join();
+            }
+            if (restore_console_sinks) {
+                restore_console_sinks();
+            }
+        }
+    } cleanup{hooks.logger, hooks.set_stop_callback, hooks.restore_console_sinks, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
+
+    if (hooks.should_stop && hooks.should_stop()) {
+        return 0;
+    }
+
     if (hooks.set_console_sink) {
         hooks.set_console_sink([&](const std::string& line, bool is_error) {
             push_console(line, is_error ? LineKind::Error : LineKind::Output);
@@ -321,12 +370,7 @@ int run_tui(const TuiHooks& hooks) {
         request_redraw();
     });
 
-    std::mutex queue_mu;
-    std::condition_variable queue_cv;
-    std::deque<std::string> cmd_queue;
-    bool worker_stop = false;
-
-    std::thread worker([&] {
+    worker = std::thread([&] {
         while (true) {
             std::string cmd;
             {
@@ -346,39 +390,12 @@ int run_tui(const TuiHooks& hooks) {
 
             cmd_running.store(false, std::memory_order_relaxed);
             if (!keep_running) {
-                screen.Exit();
+                trigger_exit();
                 break;
             }
             request_redraw();
         }
     });
-
-    // RAII teardown guarantees console sinks & listener reset BEFORE stack locals destruct.
-    struct TuiCleanup {
-        Logger* logger;
-        const std::function<void()>& restore_console_sinks;
-        std::mutex& queue_mu;
-        std::condition_variable& queue_cv;
-        std::deque<std::string>& cmd_queue;
-        bool& worker_stop;
-        std::thread& worker;
-
-        ~TuiCleanup() {
-            logger->set_listener(nullptr);
-            {
-                std::lock_guard lock(queue_mu);
-                worker_stop = true;
-                cmd_queue.clear();
-            }
-            queue_cv.notify_one();
-            if (worker.joinable()) {
-                worker.join();
-            }
-            if (restore_console_sinks) {
-                restore_console_sinks();
-            }
-        }
-    } cleanup{hooks.logger, hooks.restore_console_sinks, queue_mu, queue_cv, cmd_queue, worker_stop, worker};
 
     auto component = Renderer([&] {
         redraw_pending.store(false, std::memory_order_release);
@@ -596,7 +613,25 @@ int run_tui(const TuiHooks& hooks) {
         return false;
     });
 
-    screen.Loop(handler);
+    // Loop constructor initializes FTXUI's task_sender_ so screen.Exit() is never dropped.
+    Loop loop(&screen, handler);
+    struct StopCallbackGuard {
+        const std::function<void(std::function<void()>)>& set_stop_callback;
+        ~StopCallbackGuard() {
+            if (set_stop_callback) {
+                set_stop_callback(nullptr);
+            }
+        }
+    } stop_guard{hooks.set_stop_callback};
+
+    if (hooks.set_stop_callback) {
+        hooks.set_stop_callback(trigger_exit);
+        if (hooks.should_stop && hooks.should_stop()) {
+            trigger_exit();
+        }
+    }
+
+    loop.Run();
     return 0;
 }
 

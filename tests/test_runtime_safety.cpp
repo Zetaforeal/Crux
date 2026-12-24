@@ -1,4 +1,5 @@
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -201,6 +202,43 @@ int main() {
         }
         stop.store(true, std::memory_order_relaxed);
         printer.join();
+
+        // Idempotent App::stop() when idle
+        app.stop();
+        app.stop();
+        CRUX_CHECK(!app.is_running());
+    }
+
+    // 6. Cross-thread App::stop() wakes a blocked non-TTY App::run() cleanly
+    {
+        int pfd[2]{-1, -1};
+        CRUX_CHECK(::pipe(pfd) == 0);
+        const int saved_stdin = ::dup(STDIN_FILENO);
+        CRUX_CHECK(saved_stdin >= 0);
+        if (pfd[0] != STDIN_FILENO) {
+            CRUX_CHECK(::dup2(pfd[0], STDIN_FILENO) >= 0);
+            ::close(pfd[0]);
+        }
+
+        crux::App app("CrossThreadStop");
+        app.set_console_sink([](const std::string&, bool) {});
+        std::thread stopper([&] {
+            while (!app.is_running()) {
+                std::this_thread::yield();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            app.stop();
+            app.stop();
+        });
+
+        const int rc = app.run();
+        stopper.join();
+        CRUX_CHECK(rc == 0);
+        CRUX_CHECK(!app.is_running());
+
+        ::dup2(saved_stdin, STDIN_FILENO);
+        ::close(saved_stdin);
+        ::close(pfd[1]);
     }
 
     return crux::test::finish("test_runtime_safety");

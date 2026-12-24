@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <exception>
+#include <fcntl.h>
 #include <filesystem>
 #include <iostream>
+#include <poll.h>
 #include <unistd.h>
 #include <utility>
 
@@ -286,8 +289,16 @@ void App::register_builtins() {
         .protect()
         .desc("Exit application")
         .executes([this](const CommandContext&) {
-            running_.store(false, std::memory_order_relaxed);
+            stop();
         }));
+}
+
+void App::stop() {
+    stop_requested_.store(true, std::memory_order_release);
+    std::lock_guard lock(stop_mu_);
+    if (stop_callback_) {
+        stop_callback_();
+    }
 }
 
 int App::run() {
@@ -295,11 +306,16 @@ int App::run() {
     if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         return -1;
     }
+    stop_requested_.store(false, std::memory_order_release);
 
     struct RunGuard {
         std::atomic<bool>& flag;
-        ~RunGuard() { flag.store(false, std::memory_order_release); }
-    } run_guard{running_};
+        std::atomic<bool>& stop_flag;
+        ~RunGuard() {
+            stop_flag.store(false, std::memory_order_release);
+            flag.store(false, std::memory_order_release);
+        }
+    } run_guard{running_, stop_requested_};
 
     logger_.info(name_, "Application started");
 
@@ -333,7 +349,12 @@ int App::run() {
             print_error("Command failed: unknown error");
             logger_.error(name_, "Unhandled non-standard exception");
         }
-        return running_.load(std::memory_order_acquire);
+        return !stop_requested_.load(std::memory_order_acquire);
+    };
+
+    auto set_stop_cb = [this](std::function<void()> cb) {
+        std::lock_guard lock(stop_mu_);
+        stop_callback_ = std::move(cb);
     };
 
     int rc = 0;
@@ -350,9 +371,13 @@ int App::run() {
             set_console_clear_sink(saved_clear);
         };
         struct SinkGuard {
+            decltype(set_stop_cb)& clear_stop;
             decltype(restore_sinks)& fn;
-            ~SinkGuard() { fn(); }
-        } guard{restore_sinks};
+            ~SinkGuard() {
+                clear_stop(nullptr);
+                fn();
+            }
+        } guard{set_stop_cb, restore_sinks};
 
         TuiHooks hooks{
             .app_name = name_,
@@ -364,19 +389,92 @@ int App::run() {
             .set_console_sink = [this](ConsoleSink sink) { set_console_sink(std::move(sink)); },
             .set_console_clear_sink = [this](ConsoleClearSink sink) { set_console_clear_sink(std::move(sink)); },
             .restore_console_sinks = restore_sinks,
+            .set_stop_callback = set_stop_cb,
+            .should_stop = [this]() { return stop_requested_.load(std::memory_order_acquire); },
         };
         rc = run_tui(hooks);
     } else {
         print(name_ + " ready. Type 'help' for available commands.");
 
+        int stop_pipe[2]{-1, -1};
+        if (::pipe(stop_pipe) == 0) {
+            (void)::fcntl(stop_pipe[0], F_SETFD, FD_CLOEXEC);
+            (void)::fcntl(stop_pipe[1], F_SETFD, FD_CLOEXEC);
+            (void)::fcntl(stop_pipe[0], F_SETFL, O_NONBLOCK);
+            (void)::fcntl(stop_pipe[1], F_SETFL, O_NONBLOCK);
+            const int write_fd = stop_pipe[1];
+            set_stop_cb([write_fd]() {
+                const char byte = 1;
+                const ssize_t ignored = ::write(write_fd, &byte, 1);
+                (void)ignored;
+            });
+        }
+
+        struct PipeGuard {
+            decltype(set_stop_cb)& clear_stop;
+            int (&fds)[2];
+            ~PipeGuard() {
+                clear_stop(nullptr);
+                if (fds[0] >= 0) ::close(fds[0]);
+                if (fds[1] >= 0) ::close(fds[1]);
+            }
+        } pipe_guard{set_stop_cb, stop_pipe};
+
         std::string line;
-        while (running_.load(std::memory_order_acquire)) {
+        std::string read_buf;
+        std::size_t buf_pos = 0;
+        bool eof_reached = false;
+
+        auto next_char = [&](int& out_ch) -> bool {
+            while (true) {
+                if (buf_pos < read_buf.size()) {
+                    out_ch = static_cast<unsigned char>(read_buf[buf_pos++]);
+                    return true;
+                }
+                if (eof_reached || stop_requested_.load(std::memory_order_acquire)) {
+                    return false;
+                }
+                if (stop_pipe[0] >= 0) {
+                    struct pollfd pfds[2]{};
+                    pfds[0].fd = STDIN_FILENO;
+                    pfds[0].events = POLLIN;
+                    pfds[1].fd = stop_pipe[0];
+                    pfds[1].events = POLLIN;
+                    int ready = ::poll(pfds, 2, -1);
+                    if (ready < 0) {
+                        if (errno == EINTR) continue;
+                        return false;
+                    }
+                    if (stop_requested_.load(std::memory_order_acquire) ||
+                        (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+                        return false;
+                    }
+                    if (!(pfds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+                        continue;
+                    }
+                }
+                char tmp[1024];
+                ssize_t n = ::read(STDIN_FILENO, tmp, sizeof(tmp));
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    return false;
+                }
+                if (n == 0) {
+                    eof_reached = true;
+                    return false;
+                }
+                read_buf.assign(tmp, static_cast<std::size_t>(n));
+                buf_pos = 0;
+            }
+        };
+
+        while (!stop_requested_.load(std::memory_order_acquire)) {
             std::cout << name_ << "> " << std::flush;
             line.clear();
             int ch = 0;
             bool got_any = false;
             bool overlong = false;
-            while ((ch = std::cin.get()) != std::char_traits<char>::eof()) {
+            while (next_char(ch)) {
                 got_any = true;
                 if (ch == '\n') {
                     break;
@@ -387,7 +485,7 @@ int App::run() {
                     overlong = true;
                 }
             }
-            if (!got_any) {
+            if (!got_any || stop_requested_.load(std::memory_order_acquire)) {
                 break;
             }
             if (!line.empty() && line.back() == '\r') {
@@ -403,8 +501,6 @@ int App::run() {
             execute_line(line);
         }
     }
-
-    running_.store(false, std::memory_order_release);
 
     if (!history_file_.empty() && !history_.save(history_file_)) {
         logger_.warn(name_, "Failed to save history file: " + history_file_);
