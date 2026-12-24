@@ -7,7 +7,7 @@
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 ![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
-![License](https://img.shields.io/badge/license-MIT-lightgrey)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
 
@@ -208,6 +208,6 @@ with crux.App("MyApp") as app:
 
 线程并发模型、C11 ABI 隔离与安全不变量详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-## 开源协议
+## 许可协议
 
-[MIT](LICENSE)
+[MIT + No Capture License (MITNC-1.1)](LICENSE)（`LicenseRef-MITNC-1.1`）

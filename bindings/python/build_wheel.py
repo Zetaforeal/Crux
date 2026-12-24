@@ -74,7 +74,7 @@ def build_wheel(version: str, platform_tag: str, lib_path: Path, out_dir: Path) 
         f"Version: {ver}\n"
         "Summary: A modern, high-performance TUI application framework (C++20 / C11 ABI / Python)\n"
         "Home-page: https://github.com/Zetaforeal/Crux\n"
-        "License: MIT\n"
+        "License: LicenseRef-MITNC-1.1\n"
         "Requires-Python: >=3.8\n"
         "Description-Content-Type: text/markdown\n"
         "\n"
