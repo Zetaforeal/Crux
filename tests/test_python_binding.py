@@ -93,6 +93,7 @@ def main() -> int:
     gc.disable()
     try:
         tmp = crux.App("RefCycleTest")
+        assert crux.abi_version() == (0, 5, 0), crux.abi_version()
         tmp.command("x", "desc", lambda ctx: None)
         assert tmp.last_error() == ""
         tmp.set_status("phase", "READY")
@@ -116,6 +117,13 @@ def main() -> int:
         except ValueError as exc:
             assert "conflicts" in str(exc), str(exc)
             assert "conflicts" in tmp.last_error()
+        tmp.disable_builtin("history")
+        tmp.command("history", "custom history", lambda ctx: None)
+        try:
+            tmp.disable_builtin("unknown_cmd")
+            assert False, "Disabling unknown built-in should fail"
+        except ValueError as exc:
+            assert "unknown built-in" in str(exc), str(exc)
         ref = weakref.ref(tmp)
         tmp.close()
         del tmp

@@ -94,6 +94,7 @@ static void on_wizard(const crux_ctx_t* ctx, void* ud) {
 int main(void) {
     crux_app_destroy(NULL);
     crux_app_stop(NULL);
+    CHECK(crux_abi_version() == CRUX_ABI_VERSION);
     CHECK(crux_app_run(NULL) != 0);
     CHECK(!crux_app_set_banner(NULL, "x"));
     CHECK(!crux_app_command(NULL, "a", "d", on_check, NULL));
@@ -148,6 +149,11 @@ int main(void) {
     CHECK(!crux_app_command_ex(app, "help", "overwrite attempt", on_check, &rejected, state_dtor));
     CHECK(rejected.destroyed == 0);
     CHECK(strstr(crux_last_error(), "conflicts") != NULL);
+    CHECK(!crux_app_disable_builtin(app, "bogus"));
+    CHECK(strstr(crux_last_error(), "unknown built-in") != NULL);
+    CHECK(crux_app_disable_builtin(app, "history"));
+    CHECK(crux_app_command(app, "history", "custom history", on_shutdown, app));
+    CHECK(crux_app_disable_builtin(app, "history"));
     CHECK(!crux_app_command_ex(app, "bad [--x: bogus=1]", "bad type", on_check, &rejected, state_dtor));
     CHECK(rejected.destroyed == 0);
     CHECK(strstr(crux_last_error(), "invalid argument slot") != NULL);

@@ -429,11 +429,24 @@ func TestCrossThreadStopAndConcurrentOutput(t *testing.T) {
 }
 
 func TestInteractivePromptPickAndHotkeys(t *testing.T) {
+	if maj, min, pat := crux.ABIVersion(); maj != 0 || min != 5 || pat != 0 {
+		t.Fatalf("ABIVersion: got %d.%d.%d, want 0.5.0", maj, min, pat)
+	}
 	app, err := crux.NewApp("InteractiveGo")
 	if err != nil {
 		t.Fatalf("NewApp: %v", err)
 	}
 	defer app.Close()
+
+	if err := app.DisableBuiltin("bogus"); !errors.Is(err, crux.ErrConfigFailed) {
+		t.Fatalf("DisableBuiltin(bogus): got %v, want ErrConfigFailed", err)
+	}
+	if err := app.DisableBuiltin("history"); err != nil {
+		t.Fatalf("DisableBuiltin(history): %v", err)
+	}
+	if err := app.Command("history", "custom history", func(_ *crux.Context) {}); err != nil {
+		t.Fatalf("Command(history) after DisableBuiltin: %v", err)
+	}
 
 	if err := app.OnInterrupt(func() bool { return true }); err != nil {
 		t.Fatalf("OnInterrupt: %v", err)

@@ -7,6 +7,7 @@
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 ![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
+![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 **English** | [简体中文](README_CN.md)
@@ -16,16 +17,17 @@
 
 ---
 
-Crux lets you focus on application logic while the framework handles the interactive TUI, command parsing, live autocomplete, history, and unified logging — natively in **C++20**, or from **C11** and **Python** via a clean shared C ABI (`libcrux.so`).
+Crux lets you focus on application logic while the framework handles the interactive TUI, command parsing, live autocomplete, status/progress bar, interactive prompts/pickers, history, and unified logging — natively in **C++20**, or from **C11**, **Python**, and **Go** via a clean shared C ABI (`libcrux.so` / `libcrux.dylib`).
 
 ## Features
 
-- **Brigadier-Style Command Tree** — Declarative pattern registration supporting required positional arguments, optional defaults, range constraints, and arbitrary-order named options (`--flag value`).
-- **Live Highlighting & Fuzzy Autocomplete** — Single-pass tokenizer with real-time syntax coloring, precise `^` error pointers, prefix-prioritized fuzzy matching, and `Tab` / `↑` / `↓` candidate cycling.
+- **Brigadier-Style Command Tree** — Declarative pattern registration supporting required positional arguments, optional defaults, range constraints, enums, and arbitrary-order named options (`--flag value`), plus `disable_builtin()` to reclaim built-in names when needed.
+- **Live Highlighting & Fuzzy Autocomplete** — Single-pass tokenizer with real-time syntax coloring, precise `^` error pointers, bitmap-pruned DP fuzzy matching, and `Tab` / `↑` / `↓` candidate cycling.
+- **Live Status Bar, Progress Gauge & Interactive Prompts** — Thread-safe in-place status badges (`set_status`), native FTXUI progress gauge (`set_progress`), blocking multi-step `prompt` / masked `prompt_secret` (zero history/log leakage), `↑↓` list `pick`, and custom hotkeys (`on_interrupt` / `bind_key`).
 - **Fish-Style Command History** — Prefix-aware history navigation with draft preservation, deduplication, `ignorespace`, and atomic `0600` persistence.
 - **Unified Async Logging** — Thread-safe `spdlog` rotating file logger paired with an in-memory ring buffer and an `F2` live log drawer, decoupled from standard console output.
 - **Plugin-Based TUI & 3D ASCII Banner** — Responsive slot-based UI plugins (`Hero`, `Corner`, `Drawer`) with a zero-dependency 3D block banner that automatically adapts to terminal resizes.
-- **Cross-Language C ABI** — Minimal 18-symbol C11 shared library (`libcrux.so`) with zero leaked C++ symbols and a zero-dependency Python `ctypes` binding.
+- **Cross-Language C11 ABI** — Clean 30-symbol C11 shared library (`libcrux.so` / `libcrux.dylib`) with zero leaked C++ symbols, `crux_abi_version()` / `crux_last_error()`, and zero-dependency **Python `ctypes`** and **Go CGO** bindings.
 
 ## Quick Start
 
@@ -34,6 +36,7 @@ Crux lets you focus on application logic while the framework handles the interac
 - CMake >= 3.20
 - C++20 compiler (GCC / Clang)
 - Python 3.8+ *(optional, for Python bindings)*
+- Go 1.21+ *(optional, for Go bindings)*
 
 ### Build
 
@@ -102,7 +105,7 @@ with crux.App("PingPy") as app:
     app.run()
 ```
 
-> Full runnable C++20, C11, and Python examples are available in [examples/](examples/README.md).
+> Full runnable C++20, C11, Python, and Go examples are available in [examples/](examples/README.md).
 
 ## Using Crux in Your Project
 
@@ -113,7 +116,7 @@ include(FetchContent)
 FetchContent_Declare(
     crux
     GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
-    GIT_TAG        v0.4.0
+    GIT_TAG        v0.5.0
     GIT_SHALLOW    TRUE
 )
 set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -127,7 +130,7 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 ### C11 (`libcrux.so` / `libcrux.dylib` Shared Library)
 
-Download a pre-built archive (`crux-v0.4.0-{linux-x86_64,macos-arm64}.tar.gz`) from [GitHub Releases](https://github.com/Zetaforeal/Crux/releases), or build from source:
+Download a pre-built archive (`crux-v0.5.0-{linux-x86_64,macos-arm64}.tar.gz`) from [GitHub Releases](https://github.com/Zetaforeal/Crux/releases), or build from source:
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -150,10 +153,10 @@ Install the self-contained wheel (bundles `libcrux` — no CMake or compiler req
 
 ```bash
 # Linux (x86_64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-linux_x86_64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-linux_x86_64.whl
 
 # macOS (Apple Silicon / arm64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-macosx_11_0_arm64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-macosx_11_0_arm64.whl
 ```
 
 Then import directly:
@@ -166,6 +169,16 @@ with crux.App("MyApp") as app:
 ```
 
 *(For local source development without installing the wheel, build target `crux` and set `PYTHONPATH=bindings/python` and `CRUX_LIB=/path/to/libcrux.{so,dylib}`.)*
+
+### Go (CGO, Zero Go Dependencies)
+
+Build `libcrux` (or unpack the C SDK from Releases), then import `github.com/Zetaforeal/Crux/bindings/go` with `CGO_LDFLAGS`:
+
+```bash
+CGO_LDFLAGS="-L$PWD/build -Wl,-rpath,$PWD/build" go -C examples/go run .
+```
+
+See [examples/go/ping.go](examples/go/ping.go) and [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md).
 
 ## Pattern Syntax
 

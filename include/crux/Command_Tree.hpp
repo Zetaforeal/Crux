@@ -167,6 +167,7 @@ CommandBuilder arg_greedy(std::string name);
 class Command_Tree {
 public:
     bool add(CommandBuilder builder);
+    bool remove_protected_top_level(std::string_view name);
     ParseResult analyze(std::string_view input,
                         std::size_t cursor = std::string::npos,
                         bool need_context = true) const;

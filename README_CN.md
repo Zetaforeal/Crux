@@ -7,6 +7,7 @@
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 ![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
+![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
@@ -17,16 +18,17 @@
 
 ---
 
-Crux 让你专注业务逻辑本身，由框架统一接管交互式 TUI、命令解析、实时自动补全、历史记录与异步日志——支持 **C++20** 原生开发，同时通过极简的共享 C ABI（`libcrux.so`）无缝接入 **C11** 与 **Python**。
+Crux 让你专注业务逻辑本身，由框架统一接管交互式 TUI、命令解析、实时自动补全、状态栏/进度条、交互式问答与选择器、历史记录与异步日志——支持 **C++20** 原生开发，同时通过纯净的共享 C11 ABI（`libcrux.so` / `libcrux.dylib`）无缝接入 **C11**、**Python** 与 **Go**。
 
 ## 核心特性
 
-- **Brigadier 风格命令树** — 声明式 Pattern 注册，支持必填位置参数、可选默认值、数值范围校验以及任意顺序的命名选项（`--flag value`）。
-- **实时语法高亮与模糊补全** — 单趟词法分析、实时彩色高亮、精确 `^` 错误位置指示、前缀优先模糊匹配，以及 `Tab` / `↑` / `↓` 候选滚动。
+- **Brigadier 风格命令树** — 声明式 Pattern 注册，支持必填位置参数、可选默认值、数值范围校验、枚举以及任意顺序的命名选项（`--flag value`），并支持 `disable_builtin()` 按需释放内置命令名。
+- **实时语法高亮与模糊补全** — 单趟词法分析、实时彩色高亮、精确 `^` 错误位置指示、位图剪枝滚动 DP 模糊匹配，以及 `Tab` / `↑` / `↓` 候选滚动。
+- **状态栏、原生进度条与交互式向导** — 线程安全的原位状态徽章（`set_status`）与 FTXUI 原生进度条（`set_progress`），支持多步阻塞问答 `prompt` / 密码掩码 `prompt_secret`（不入历史不落日志）、`↑↓` 列表选择器 `pick` 与自定义快捷键（`on_interrupt` / `bind_key`）。
 - **Fish 风格命令历史** — 前缀感知历史检索、未提交草稿保留、自动去重、`ignorespace` 隐私忽略与 `0600` 权限原子持久化。
 - **异步统一日志系统** — 线程安全的 `spdlog` 滚动文件日志搭配内存环形缓冲与 `F2` 实时日志抽屉，与普通控制台输出完全解耦。
 - **插件化 TUI 与动态 3D 字符画** — 响应式槽位插件架构（`Hero`、`Corner`、`Drawer`），内置零依赖 3D 立体字符画，随终端缩放自适应不崩坏。
-- **跨语言 C ABI** — 仅导出 18 个符号的纯 C11 动态库（`libcrux.so`），零 C++ 符号泄漏，并提供零依赖 Python `ctypes` 绑定。
+- **跨语言 C11 ABI** — 仅导出 30 个纯净符号的纯 C11 动态库（`libcrux.so` / `libcrux.dylib`），零 C++ 符号泄漏，内置 `crux_abi_version()` / `crux_last_error()`，并提供零第三方依赖的 **Python `ctypes`** 与 **Go CGO** 绑定。
 
 ## 快速开始
 
@@ -35,6 +37,7 @@ Crux 让你专注业务逻辑本身，由框架统一接管交互式 TUI、命�
 - CMake >= 3.20
 - 支持 C++20 的编译器（GCC / Clang）
 - Python 3.8+ *（可选，用于 Python 绑定）*
+- Go 1.21+ *（可选，用于 Go 绑定）*
 
 ### 编译构建
 
@@ -103,7 +106,7 @@ with crux.App("PingPy") as app:
     app.run()
 ```
 
-> 完整的 C++20、C11 与 Python 可运行示例请参见 [examples/](examples/README.md)。
+> 完整的 C++20、C11、Python 与 Go 可运行示例请参见 [examples/](examples/README.md)。
 
 ## 在你的项目中引入 Crux
 
@@ -114,7 +117,7 @@ include(FetchContent)
 FetchContent_Declare(
     crux
     GIT_REPOSITORY https://github.com/Zetaforeal/Crux.git
-    GIT_TAG        v0.4.0
+    GIT_TAG        v0.5.0
     GIT_SHALLOW    TRUE
 )
 set(CRUX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -128,7 +131,7 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 ### C11（链接动态库 `libcrux.so` / `libcrux.dylib`）
 
-直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.4.0-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
+直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.5.0-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -151,10 +154,10 @@ gcc -std=c11 main.c \
 
 ```bash
 # Linux (x86_64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-linux_x86_64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-linux_x86_64.whl
 
 # macOS (Apple Silicon / arm64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.4.0/crux_tui-0.4.0-py3-none-macosx_11_0_arm64.whl
+pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-macosx_11_0_arm64.whl
 ```
 
 安装完成后直接 `import crux` 即可使用：
@@ -167,6 +170,16 @@ with crux.App("MyApp") as app:
 ```
 
 *（如从源码仓库本地开发调试，编译目标 `crux` 后通过 `PYTHONPATH=bindings/python` 与 `CRUX_LIB=/path/to/libcrux.{so,dylib}` 即可运行。）*
+
+### Go（CGO，零第三方 Go 依赖）
+
+编译 `libcrux`（或从 Releases 解压 C SDK），通过 `CGO_LDFLAGS` 链接即可直接引入 `github.com/Zetaforeal/Crux/bindings/go`：
+
+```bash
+CGO_LDFLAGS="-L$PWD/build -Wl,-rpath,$PWD/build" go -C examples/go run .
+```
+
+完整示例与新语言接入规范见 [examples/go/ping.go](examples/go/ping.go) 与 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md)。
 
 ## Pattern 语法
 

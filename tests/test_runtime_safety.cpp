@@ -381,5 +381,24 @@ int main() {
         CRUX_CHECK(!got_cancel.has_value());
     }
 
+    // 10. Built-in command disabling & name reclamation (must not remove user replacement).
+    {
+        crux::App app("BuiltinDisableTest");
+        std::string err;
+        CRUX_CHECK(!app.register_command("history", "custom", [](const crux::CommandContext&) {}, &err));
+        CRUX_CHECK(!app.disable_builtin("nonexistent", &err));
+        CRUX_CHECK(err.find("unknown built-in") != std::string::npos);
+
+        CRUX_CHECK(app.disable_builtin("history", &err));
+        bool custom_called = false;
+        CRUX_CHECK(app.register_command("history", "custom history", [&](const crux::CommandContext&) {
+            custom_called = true;
+        }, &err));
+        // Calling disable_builtin again must NOT delete the user-registered "history" command.
+        CRUX_CHECK(app.disable_builtin("history", &err));
+        auto res = app.commands().execute_command("history");
+        CRUX_CHECK(res.ok && custom_called);
+    }
+
     return crux::test::finish("test_runtime_safety");
 }

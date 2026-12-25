@@ -46,6 +46,10 @@ public:
                           CommandHandler handler,
                           std::string* error_out = nullptr);
 
+    // Removes a built-in command ("help", "clear", "log", "history", "quit") before run()
+    // so the application can reclaim its name. Idempotent if already disabled.
+    bool disable_builtin(std::string_view name, std::string* error_out = nullptr);
+
     App& bind(std::vector<std::string> path,
               std::vector<std::string> exec_argv,
               std::string description = {},

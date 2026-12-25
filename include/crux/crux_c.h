@@ -38,6 +38,17 @@ typedef void (*crux_user_data_dtor)(void* user_data);
 typedef bool (*crux_interrupt_cb)(void* user_data);
 typedef void (*crux_key_cb)(void* user_data);
 
+// ABI version packed as (major << 16) | (minor << 8) | patch (each component 0..255).
+#define CRUX_ABI_VERSION_MAJOR UINT32_C(0)
+#define CRUX_ABI_VERSION_MINOR UINT32_C(5)
+#define CRUX_ABI_VERSION_PATCH UINT32_C(0)
+#define CRUX_ABI_VERSION (((uint32_t)CRUX_ABI_VERSION_MAJOR << 16) | \
+                          ((uint32_t)CRUX_ABI_VERSION_MINOR << 8)  | \
+                          ((uint32_t)CRUX_ABI_VERSION_PATCH))
+
+// Returns the runtime packed ABI version of libcrux.
+CRUX_API uint32_t    crux_abi_version(void);
+
 // Diagnostics (thread-local).
 // Returns the last error message on the current thread, or "" if no error occurred.
 // Returned pointer is borrowed and valid until the next fallible Crux C API call on the same thread.
@@ -54,6 +65,9 @@ CRUX_API bool        crux_app_set_log_file(crux_app_t* app, const char* path);
 CRUX_API void        crux_app_set_log_level(crux_app_t* app, crux_log_level_t level);
 CRUX_API bool        crux_app_set_history_file(crux_app_t* app, const char* path);
 CRUX_API bool        crux_app_set_banner(crux_app_t* app, const char* banner_text);
+// Removes a built-in command ("clear", "help", "log", "history", "quit") before crux_app_run
+// so the caller can register a custom command with the same name.
+CRUX_API bool        crux_app_disable_builtin(crux_app_t* app, const char* name);
 
 // Command registration (must be called before crux_app_run).
 // Pattern supports required <name: type> and optional [name: type=default].

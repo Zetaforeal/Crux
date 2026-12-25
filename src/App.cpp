@@ -394,6 +394,24 @@ bool App::register_command(std::string_view pattern,
     return register_pattern(tree_, pattern, std::move(description), std::move(handler), error_out);
 }
 
+bool App::disable_builtin(std::string_view name, std::string* error_out) {
+    if (is_running()) {
+        if (error_out) *error_out = "cannot disable built-in commands while app is running";
+        return false;
+    }
+    const bool known = (name == "clear" || name == "help" || name == "log" ||
+                        name == "history" || name == "quit");
+    if (!known) {
+        if (error_out) {
+            *error_out = "unknown built-in command: " + std::string(name) +
+                         " (valid: clear, help, log, history, quit)";
+        }
+        return false;
+    }
+    tree_.remove_protected_top_level(name);
+    return true;
+}
+
 App& App::bind(std::vector<std::string> path,
                std::vector<std::string> exec_argv,
                std::string description,

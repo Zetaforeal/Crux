@@ -75,6 +75,14 @@ bool register_with_owned_data(void* user_data,
 
 extern "C" {
 
+uint32_t crux_abi_version(void) {
+    static_assert(CRUX_ABI_VERSION_MAJOR <= 255U &&
+                  CRUX_ABI_VERSION_MINOR <= 255U &&
+                  CRUX_ABI_VERSION_PATCH <= 255U,
+                  "CRUX_ABI_VERSION components must fit in 0..255");
+    return CRUX_ABI_VERSION;
+}
+
 const char* crux_last_error(void) {
     return g_last_error.c_str();
 }
@@ -198,6 +206,29 @@ bool crux_app_set_banner(crux_app_t* app, const char* banner_text) {
         return false;
     } catch (...) {
         set_last_error("unknown error setting banner");
+        return false;
+    }
+}
+
+bool crux_app_disable_builtin(crux_app_t* app, const char* name) {
+    clear_last_error();
+    if (!app || !name) {
+        set_last_error("app and name must not be null");
+        return false;
+    }
+    try {
+        std::string err;
+        if (!app->impl.disable_builtin(name, &err)) {
+            set_last_error(err.empty() ? std::string_view("failed to disable built-in command")
+                                       : std::string_view(err));
+            return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return false;
+    } catch (...) {
+        set_last_error("unknown error disabling built-in command");
         return false;
     }
 }

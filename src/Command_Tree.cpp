@@ -886,6 +886,15 @@ bool Command_Tree::add(CommandBuilder builder) {
     return merge_child_node(root_, builder.build());
 }
 
+bool Command_Tree::remove_protected_top_level(std::string_view name) {
+    auto it = root_.literals.find(name);
+    if (it == root_.literals.end() || !it->second || !it->second->protected_node) {
+        return false;
+    }
+    root_.literals.erase(it);
+    return true;
+}
+
 ParseResult Command_Tree::run_pipeline(std::string_view input,
                                        std::size_t cursor,
                                        bool need_spans,

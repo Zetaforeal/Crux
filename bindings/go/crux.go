@@ -282,6 +282,12 @@ func wrapLastError(sentinel error) error {
 	return sentinel
 }
 
+// ABIVersion returns the runtime libcrux ABI version as (major, minor, patch).
+func ABIVersion() (major, minor, patch int) {
+	packed := uint32(C.crux_abi_version())
+	return int((packed >> 16) & 0xFF), int((packed >> 8) & 0xFF), int(packed & 0xFF)
+}
+
 // NewApp creates a new Crux application with the given display name.
 func NewApp(name string) (*App, error) {
 	bName, err := toCBytes(name)
@@ -322,12 +328,11 @@ func (a *App) Close() error {
 	return nil
 }
 
-// SetLogFile configures the log output file path. Must be called before Run.
-func (a *App) SetLogFile(path string) error {
+func (a *App) callStringConfig(arg string, fn func(*C.crux_app_t, *C.char) C.bool) error {
 	if a == nil {
 		return ErrAppClosed
 	}
-	bPath, err := toCBytes(path)
+	bArg, err := toCBytes(arg)
 	if err != nil {
 		return err
 	}
@@ -342,10 +347,17 @@ func (a *App) SetLogFile(path string) error {
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if !C.crux_app_set_log_file(a.ptr, cPtr(bPath)) {
+	if !fn(a.ptr, cPtr(bArg)) {
 		return wrapLastError(ErrConfigFailed)
 	}
 	return nil
+}
+
+// SetLogFile configures the log output file path. Must be called before Run.
+func (a *App) SetLogFile(path string) error {
+	return a.callStringConfig(path, func(app *C.crux_app_t, s *C.char) C.bool {
+		return C.crux_app_set_log_file(app, s)
+	})
 }
 
 // SetLogLevel configures the minimum log level. Must be called before Run.
@@ -371,54 +383,24 @@ func (a *App) SetLogLevel(level LogLevel) error {
 
 // SetHistoryFile configures the command history file path. Must be called before Run.
 func (a *App) SetHistoryFile(path string) error {
-	if a == nil {
-		return ErrAppClosed
-	}
-	bPath, err := toCBytes(path)
-	if err != nil {
-		return err
-	}
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.ptr == nil || a.closePending {
-		return ErrAppClosed
-	}
-	if a.started {
-		return ErrAlreadyStarted
-	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if !C.crux_app_set_history_file(a.ptr, cPtr(bPath)) {
-		return wrapLastError(ErrConfigFailed)
-	}
-	return nil
+	return a.callStringConfig(path, func(app *C.crux_app_t, s *C.char) C.bool {
+		return C.crux_app_set_history_file(app, s)
+	})
 }
 
 // SetBanner configures the startup banner text. Must be called before Run.
 func (a *App) SetBanner(text string) error {
-	if a == nil {
-		return ErrAppClosed
-	}
-	bText, err := toCBytes(text)
-	if err != nil {
-		return err
-	}
+	return a.callStringConfig(text, func(app *C.crux_app_t, s *C.char) C.bool {
+		return C.crux_app_set_banner(app, s)
+	})
+}
 
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.ptr == nil || a.closePending {
-		return ErrAppClosed
-	}
-	if a.started {
-		return ErrAlreadyStarted
-	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if !C.crux_app_set_banner(a.ptr, cPtr(bText)) {
-		return wrapLastError(ErrConfigFailed)
-	}
-	return nil
+// DisableBuiltin removes a built-in command ("clear", "help", "log", "history", "quit")
+// before Run so the caller can register a custom command with that name.
+func (a *App) DisableBuiltin(name string) error {
+	return a.callStringConfig(name, func(app *C.crux_app_t, s *C.char) C.bool {
+		return C.crux_app_disable_builtin(app, s)
+	})
 }
 
 // Command registers a command pattern and handler. Must be called before Run.

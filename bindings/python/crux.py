@@ -45,10 +45,12 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
     c_bool = ctypes.c_bool
     c_int = ctypes.c_int
     c_int64 = ctypes.c_int64
+    c_uint32 = ctypes.c_uint32
     c_double = ctypes.c_double
     c_size_t = ctypes.c_size_t
 
     specs = (
+        ("crux_abi_version", [], c_uint32),
         ("crux_last_error", [], c_char_p),
         ("crux_app_create", [c_char_p], c_void_p),
         ("crux_app_destroy", [c_void_p], None),
@@ -58,6 +60,7 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("crux_app_set_log_level", [c_void_p, c_int], None),
         ("crux_app_set_history_file", [c_void_p, c_char_p], c_bool),
         ("crux_app_set_banner", [c_void_p, c_char_p], c_bool),
+        ("crux_app_disable_builtin", [c_void_p, c_char_p], c_bool),
         ("crux_app_command", [c_void_p, c_char_p, c_char_p, _CMD_CB_TYPE, c_void_p], c_bool),
         ("crux_ctx_has", [c_void_p, c_char_p], c_bool),
         ("crux_ctx_get_int", [c_void_p, c_char_p, ctypes.POINTER(c_int64)], c_bool),
@@ -133,6 +136,12 @@ def _load_library(lib_path: Optional[str] = None) -> ctypes.CDLL:
     env_lib = None if sys.flags.ignore_environment else os.environ.get("CRUX_LIB")
     explicit = lib_path or env_lib or None
     return _load_library_cached(explicit)
+
+
+def abi_version(*, lib_path: Optional[str] = None) -> tuple[int, int, int]:
+    """Return the runtime libcrux ABI version as (major, minor, patch)."""
+    packed = int(_load_library(lib_path).crux_abi_version())
+    return ((packed >> 16) & 0xFF, (packed >> 8) & 0xFF, packed & 0xFF)
 
 
 class Context:
@@ -325,6 +334,22 @@ class App:
     def set_banner(self, text: str) -> bool:
         with self._lock:
             return bool(self._lib.crux_app_set_banner(self._require_open(), _encode_cstr(text)))
+
+    def disable_builtin(self, name: str) -> None:
+        """Remove a built-in command ('clear', 'help', 'log', 'history', 'quit') before run()."""
+        name_b = _encode_cstr(name)
+        with self._lock:
+            if self._close_pending:
+                raise RuntimeError("Crux App has already been closed")
+            if self._running:
+                raise RuntimeError("Cannot disable built-in commands while app is running")
+            ok = self._lib.crux_app_disable_builtin(self._require_open(), name_b)
+            if not ok:
+                detail = self.last_error()
+                msg = f"Failed to disable built-in command: {name!r}"
+                if detail:
+                    msg = f"{msg} ({detail})"
+                raise ValueError(msg)
 
     def command(
         self,
