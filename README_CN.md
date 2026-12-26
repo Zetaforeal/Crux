@@ -8,7 +8,7 @@
 ![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
 ![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 [English](README.md) | **简体中文**
 
@@ -221,6 +221,6 @@ CGO_LDFLAGS="-L$PWD/build -Wl,-rpath,$PWD/build" go -C examples/go run .
 
 线程并发模型、C11 ABI 隔离与安全不变量详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-## 许可协议
+## 开源协议
 
-[MIT + No Capture License (MITNC-1.1)](LICENSE)（`LicenseRef-MITNC-1.1`）
+[MIT](LICENSE)

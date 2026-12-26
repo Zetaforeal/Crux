@@ -8,7 +8,7 @@
 ![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
 ![Go](https://img.shields.io/badge/Go-1.21%2B-00ADD8)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 **English** | [简体中文](README_CN.md)
 
@@ -223,4 +223,4 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the threading model, ABI is
 
 ## License
 
-[MIT + No Capture License (MITNC-1.1)](LICENSE) (`LicenseRef-MITNC-1.1`)
+[MIT](LICENSE)
