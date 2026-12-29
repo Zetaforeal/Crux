@@ -243,7 +243,7 @@ int main() {
 
 #ifdef _WIN32
         auto res = crux::run_process(
-            {"cmd.exe", "/c", "echo a& echo b& echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx& <nul set /p=last"},
+            {"cmd.exe", "/c", "echo a& echo b& echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx& (<nul set /p=last)& exit /b 0"},
             [&](const std::string& l) { lines.push_back(l); },
             {},
             lim);
