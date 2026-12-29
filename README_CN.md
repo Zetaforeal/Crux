@@ -23,7 +23,7 @@ Crux 是一个用 C++20 编写的高性能、开箱即用的**交互式终端命
 
 ## 为什么选择 Crux？
 
-我们为您提供了一套完整的tui界面，日志系统以及简便的命令注册框架，让您能专注于真正的业务需求，而能简单地获得一个包装完好，交互简单的程序。
+我们为您提供了一套完整的 TUI 界面、日志系统以及简便的命令注册框架，让您能专注于真正的业务需求，轻松获得一个封装完善、交互友好的程序。
 
 - **声明式注册命令** — 一行 Pattern 字符串同时定义参数类型、范围校验、枚举、默认值和任意顺序 `--选项`。
 - **输出、日志与输入彻底解耦** — 后台线程随时 `print()`、更新进度条或写结构化日志，绝不打断或刷乱用户输入。
@@ -77,7 +77,7 @@ with crux.App("Demo") as app:
 | **C11** | [docs/C11.md](docs/C11.md) | [examples/c/ping.c](examples/c/ping.c) |
 | **Go (CGO)** | [docs/GO.md](docs/GO.md) | [examples/go/ping.go](examples/go/ping.go) |
 
-> 想为 Rust、Node.js、Zig 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 30 符号 C ABI 规范即可直接接入。此处接受AI自动化代码，感谢您的贡献！
+> 想为 Rust、Node.js、Zig 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 30 符号 C ABI 规范即可直接接入。此处接受 AI 辅助编写的绑定代码，感谢您的贡献！
 
 ## 速查参考
 
