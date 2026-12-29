@@ -1,20 +1,223 @@
 #include "crux/Process_Runner.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <csignal>
+#include <cstdint>
 #include <cstring>
-#include <fcntl.h>
-#include <poll.h>
 #include <string_view>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <unistd.h>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <mutex>
+#  include <thread>
+#  include <windows.h>
+#else
+#  include <csignal>
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <sys/syscall.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 namespace crux {
 
 namespace {
+
+void emit_lines(std::string& buffer,
+                const char* data,
+                std::size_t len,
+                std::size_t max_line_bytes,
+                const LineCallback& cb) {
+    if (len == 0 || !cb) {
+        return;
+    }
+
+    std::string scratch;
+    auto emit_chunked = [&](std::string_view line) {
+        if (max_line_bytes == 0 || line.size() <= max_line_bytes) {
+            scratch.assign(line.data(), line.size());
+            cb(scratch);
+            return;
+        }
+        std::size_t off = 0;
+        while (off < line.size()) {
+            const std::size_t take = std::min(max_line_bytes, line.size() - off);
+            scratch.assign(line.data() + off, take);
+            cb(scratch);
+            off += take;
+        }
+    };
+
+    auto strip_cr = [](std::string_view sv) -> std::string_view {
+        if (!sv.empty() && sv.back() == '\r') {
+            sv.remove_suffix(1);
+        }
+        return sv;
+    };
+
+    auto append_bounded = [&](std::string_view chunk) {
+        if (max_line_bytes == 0) {
+            buffer.append(chunk);
+            return;
+        }
+        while (!chunk.empty()) {
+            const std::size_t room = (buffer.size() < max_line_bytes) ? (max_line_bytes - buffer.size()) : 0;
+            if (room > 0) {
+                const std::size_t take = std::min(room, chunk.size());
+                buffer.append(chunk.data(), take);
+                chunk.remove_prefix(take);
+            }
+            if (buffer.size() >= max_line_bytes) {
+                cb(buffer);
+                buffer.clear();
+            }
+        }
+    };
+
+    std::string_view incoming(data, len);
+    std::size_t pos = 0;
+
+    if (!buffer.empty()) {
+        const std::size_t nl = incoming.find('\n');
+        if (nl == std::string_view::npos) {
+            append_bounded(incoming);
+            return;
+        }
+        append_bounded(incoming.substr(0, nl));
+        if (!buffer.empty() && buffer.back() == '\r') {
+            buffer.pop_back();
+        }
+        if (max_line_bytes == 0 || buffer.size() <= max_line_bytes) {
+            cb(buffer);
+        } else {
+            emit_chunked(buffer);
+        }
+        buffer.clear();
+        pos = nl + 1;
+    }
+
+    while (pos < incoming.size()) {
+        const std::size_t nl = incoming.find('\n', pos);
+        if (nl == std::string_view::npos) {
+            append_bounded(incoming.substr(pos));
+            return;
+        }
+        emit_chunked(strip_cr(incoming.substr(pos, nl - pos)));
+        pos = nl + 1;
+    }
+}
+
+#ifdef _WIN32
+
+std::string format_win32_error(DWORD err) {
+    char* msg = nullptr;
+    const DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    const DWORD n = ::FormatMessageA(flags, nullptr, err, 0, reinterpret_cast<LPSTR>(&msg), 0, nullptr);
+    std::string out;
+    if (n > 0 && msg != nullptr) {
+        out.assign(msg, n);
+        while (!out.empty() && (out.back() == '\r' || out.back() == '\n' || out.back() == ' ')) {
+            out.pop_back();
+        }
+        ::LocalFree(msg);
+    } else {
+        out = "win32 error " + std::to_string(err);
+    }
+    return out;
+}
+
+class UniqueHandle {
+public:
+    UniqueHandle() = default;
+    explicit UniqueHandle(HANDLE h) noexcept : h_(h) {}
+    ~UniqueHandle() { reset(); }
+
+    UniqueHandle(const UniqueHandle&) = delete;
+    UniqueHandle& operator=(const UniqueHandle&) = delete;
+
+    HANDLE get() const noexcept { return h_; }
+    explicit operator bool() const noexcept { return h_ != nullptr && h_ != INVALID_HANDLE_VALUE; }
+
+    void reset(HANDLE h = nullptr) noexcept {
+        if (h_ != nullptr && h_ != INVALID_HANDLE_VALUE) {
+            ::CloseHandle(h_);
+        }
+        h_ = h;
+    }
+
+private:
+    HANDLE h_ = nullptr;
+};
+
+bool utf8_to_wide_strict(std::string_view s, std::wstring& out) {
+    out.clear();
+    if (s.empty()) return true;
+    const int n = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                        s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return false;
+    out.resize(static_cast<std::size_t>(n));
+    ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                          s.data(), static_cast<int>(s.size()), out.data(), n);
+    return true;
+}
+
+// Implements Microsoft CommandLineToArgvW quoting rules to prevent argument injection.
+bool build_windows_cmdline(const std::vector<std::string>& argv, std::wstring& out) {
+    out.clear();
+    std::wstring warg;
+    for (std::size_t idx = 0; idx < argv.size(); ++idx) {
+        const std::string& arg = argv[idx];
+        if (arg.find('\0') != std::string::npos ||
+            arg.find('\r') != std::string::npos ||
+            arg.find('\n') != std::string::npos) {
+            return false;
+        }
+        if (!utf8_to_wide_strict(arg, warg)) {
+            return false;
+        }
+        if (idx > 0) {
+            out.push_back(L' ');
+        }
+        const bool need_quote = warg.empty() ||
+                                warg.find_first_of(L" \t\"") != std::wstring::npos;
+        if (!need_quote) {
+            out.append(warg);
+            continue;
+        }
+        out.push_back(L'"');
+        std::size_t backslashes = 0;
+        for (wchar_t ch : warg) {
+            if (ch == L'\\') {
+                ++backslashes;
+            } else if (ch == L'"') {
+                out.append(backslashes * 2 + 1, L'\\');
+                out.push_back(L'"');
+                backslashes = 0;
+            } else {
+                if (backslashes > 0) {
+                    out.append(backslashes, L'\\');
+                    backslashes = 0;
+                }
+                out.push_back(ch);
+            }
+        }
+        if (backslashes > 0) {
+            out.append(backslashes * 2, L'\\');
+        }
+        out.push_back(L'"');
+    }
+    return true;
+}
+
+#else
 
 std::string format_errno(int err) {
     char buf[128]{};
@@ -136,92 +339,7 @@ bool create_pipe_cloexec(UniqueFd& read_end, UniqueFd& write_end) {
     return true;
 }
 
-void emit_lines(std::string& buffer,
-                const char* data,
-                ssize_t len,
-                std::size_t max_line_bytes,
-                const LineCallback& cb) {
-    if (len <= 0) {
-        return;
-    }
-
-    auto emit_chunked = [&](std::string_view line) {
-        if (!cb) return;
-        if (max_line_bytes == 0 || line.size() <= max_line_bytes) {
-            cb(std::string(line));
-            return;
-        }
-        std::size_t off = 0;
-        while (off < line.size()) {
-            const std::size_t take = std::min(max_line_bytes, line.size() - off);
-            cb(std::string(line.substr(off, take)));
-            off += take;
-        }
-    };
-
-    auto flush_overlong_buffer = [&]() {
-        if (max_line_bytes == 0 || buffer.size() < max_line_bytes) {
-            return;
-        }
-        std::size_t off = 0;
-        while (buffer.size() - off >= max_line_bytes) {
-            if (cb) {
-                cb(buffer.substr(off, max_line_bytes));
-            }
-            off += max_line_bytes;
-        }
-        if (off > 0) {
-            buffer.erase(0, off);
-        }
-    };
-
-    std::string_view sv(data, static_cast<std::size_t>(len));
-
-    if (!buffer.empty()) {
-        const std::size_t nl = sv.find('\n');
-        if (nl == std::string_view::npos) {
-            buffer.append(sv);
-            flush_overlong_buffer();
-            return;
-        }
-        buffer.append(sv.data(), nl);
-        if (!buffer.empty() && buffer.back() == '\r') {
-            buffer.pop_back();
-        }
-        emit_chunked(buffer);
-        buffer.clear();
-        sv.remove_prefix(nl + 1);
-    }
-
-    while (!sv.empty()) {
-        const std::size_t nl = sv.find('\n');
-        if (nl == std::string_view::npos) {
-            break;
-        }
-        std::string_view line = sv.substr(0, nl);
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        emit_chunked(line);
-        sv.remove_prefix(nl + 1);
-    }
-
-    if (!sv.empty()) {
-        if (max_line_bytes > 0 && sv.size() >= max_line_bytes) {
-            std::size_t off = 0;
-            while (sv.size() - off >= max_line_bytes) {
-                if (cb) {
-                    cb(std::string(sv.substr(off, max_line_bytes)));
-                }
-                off += max_line_bytes;
-            }
-            sv.remove_prefix(off);
-        }
-        if (!sv.empty()) {
-            buffer.append(sv);
-        }
-    }
-}
+#endif // _WIN32
 
 } // namespace
 
@@ -234,6 +352,252 @@ ProcessResult run_process(const std::vector<std::string>& argv,
         result.error = "Empty command";
         return result;
     }
+
+#ifdef _WIN32
+    std::wstring cmdline;
+    if (!build_windows_cmdline(argv, cmdline)) {
+        result.error = "Invalid UTF-8 or control character in process arguments";
+        return result;
+    }
+
+    // Create a Job Object with KILL_ON_JOB_CLOSE so child + all grandchildren are
+    // terminated atomically on timeout, error, or parent crash.
+    UniqueHandle job(::CreateJobObjectW(nullptr, nullptr));
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        (void)::SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+
+    // Create pipes non-inheritable by default, then mark ONLY the child write ends inheritable
+    // so read ends never have a transient inheritance window.
+    constexpr DWORD kPipeBufferBytes = 65536;
+    HANDLE raw_out_r = nullptr, raw_out_w = nullptr;
+    HANDLE raw_err_r = nullptr, raw_err_w = nullptr;
+    if (!::CreatePipe(&raw_out_r, &raw_out_w, nullptr, kPipeBufferBytes) ||
+        !::CreatePipe(&raw_err_r, &raw_err_w, nullptr, kPipeBufferBytes)) {
+        if (raw_out_r) ::CloseHandle(raw_out_r);
+        if (raw_out_w) ::CloseHandle(raw_out_w);
+        if (raw_err_r) ::CloseHandle(raw_err_r);
+        if (raw_err_w) ::CloseHandle(raw_err_w);
+        result.error = "Failed to create process pipes: " + format_win32_error(::GetLastError());
+        return result;
+    }
+    UniqueHandle out_r(raw_out_r), out_w(raw_out_w);
+    UniqueHandle err_r(raw_err_r), err_w(raw_err_w);
+    if (!::SetHandleInformation(out_w.get(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) ||
+        !::SetHandleInformation(err_w.get(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+        result.error = "Failed to configure pipe handle inheritance: " + format_win32_error(::GetLastError());
+        return result;
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    UniqueHandle null_in(::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                       &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!null_in) {
+        result.error = "Failed to open NUL device: " + format_win32_error(::GetLastError());
+        return result;
+    }
+
+    // Restrict inherited handles strictly to {null_in, out_w, err_w} via PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+    // so unrelated parent handles (log files, sockets, other concurrent pipes) never leak into the child.
+    HANDLE inherit_list[3] = {null_in.get(), out_w.get(), err_w.get()};
+    SIZE_T attr_size = 0;
+    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+    std::vector<char> attr_buf(attr_size);
+    auto* attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+    bool attr_initialized = false;
+    struct AttrGuard {
+        LPPROC_THREAD_ATTRIBUTE_LIST list;
+        bool& active;
+        ~AttrGuard() {
+            if (active) ::DeleteProcThreadAttributeList(list);
+        }
+    } attr_guard{attr_list, attr_initialized};
+
+    if (!::InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)) {
+        result.error = "Failed to initialize process attribute list: " + format_win32_error(::GetLastError());
+        return result;
+    }
+    attr_initialized = true;
+    if (!::UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                     inherit_list, sizeof(inherit_list), nullptr, nullptr)) {
+        result.error = "Failed to update process attribute list: " + format_win32_error(::GetLastError());
+        return result;
+    }
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = null_in.get();
+    si.StartupInfo.hStdOutput = out_w.get();
+    si.StartupInfo.hStdError = err_w.get();
+    si.lpAttributeList = attr_list;
+
+    PROCESS_INFORMATION pi{};
+    const DWORD flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+    if (!::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                          flags, nullptr, nullptr, &si.StartupInfo, &pi)) {
+        result.error = "Failed to exec '" + argv[0] + "': " + format_win32_error(::GetLastError());
+        return result;
+    }
+
+    UniqueHandle proc_h(pi.hProcess);
+    UniqueHandle thread_h(pi.hThread);
+
+    bool in_job = false;
+    if (job && ::AssignProcessToJobObject(job.get(), proc_h.get())) {
+        in_job = true;
+    }
+    ::ResumeThread(thread_h.get());
+    thread_h.reset();
+
+    // Parent MUST close child-side write handles so reader threads observe EOF when child exits.
+    out_w.reset();
+    err_w.reset();
+    null_in.reset();
+
+    result.launched = true;
+
+    UniqueHandle limit_ev(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    std::atomic<std::size_t> total_bytes{0};
+    std::atomic<bool> truncated{false};
+    std::mutex cb_mu;
+    std::string out_buf;
+    std::string err_buf;
+
+    auto read_pipe = [&](HANDLE pipe_h, std::string& buf, const LineCallback& cb) {
+        LineCallback locked_cb;
+        if (cb) {
+            locked_cb = [&](const std::string& line) {
+                std::lock_guard lock(cb_mu);
+                cb(line);
+            };
+        }
+        char chunk[16384];
+        while (true) {
+            DWORD n = 0;
+            if (!::ReadFile(pipe_h, chunk, sizeof(chunk), &n, nullptr) || n == 0) {
+                break;
+            }
+            if (truncated.load(std::memory_order_relaxed)) {
+                break;
+            }
+            std::size_t emit_len = static_cast<std::size_t>(n);
+            if (limits.max_total_bytes > 0) {
+                const std::size_t prev = total_bytes.fetch_add(emit_len, std::memory_order_relaxed);
+                if (prev >= limits.max_total_bytes) {
+                    truncated.store(true, std::memory_order_relaxed);
+                    if (limit_ev) ::SetEvent(limit_ev.get());
+                    break;
+                }
+                if (prev + emit_len > limits.max_total_bytes) {
+                    emit_len = limits.max_total_bytes - prev;
+                    truncated.store(true, std::memory_order_relaxed);
+                    if (limit_ev) ::SetEvent(limit_ev.get());
+                }
+            }
+            if (emit_len > 0 && locked_cb) {
+                emit_lines(buf, chunk, emit_len, limits.max_line_bytes, locked_cb);
+            }
+            if (truncated.load(std::memory_order_relaxed)) {
+                break;
+            }
+        }
+    };
+
+    std::thread out_reader;
+    std::thread err_reader;
+    struct ThreadJoiner {
+        std::thread& t1;
+        std::thread& t2;
+        ~ThreadJoiner() {
+            if (t1.joinable()) t1.join();
+            if (t2.joinable()) t2.join();
+        }
+    } joiner{out_reader, err_reader};
+
+    out_reader = std::thread(read_pipe, out_r.get(), std::ref(out_buf), std::cref(on_stdout));
+    err_reader = std::thread(read_pipe, err_r.get(), std::ref(err_buf), std::cref(on_stderr));
+
+    DWORD wait_ms = INFINITE;
+    if (limits.timeout_ms > 0) {
+        const auto clamped = std::min<std::uint64_t>(
+            static_cast<std::uint64_t>(limits.timeout_ms),
+            static_cast<std::uint64_t>(INFINITE - 1));
+        wait_ms = static_cast<DWORD>(clamped);
+    }
+
+    DWORD wait_rc = WAIT_FAILED;
+    if (limit_ev) {
+        HANDLE wait_handles[2] = {proc_h.get(), limit_ev.get()};
+        wait_rc = ::WaitForMultipleObjects(2, wait_handles, FALSE, wait_ms);
+    } else {
+        wait_rc = ::WaitForSingleObject(proc_h.get(), wait_ms);
+    }
+
+    bool terminated_early = false;
+    if (wait_rc == WAIT_TIMEOUT) {
+        result.timed_out = true;
+        terminated_early = true;
+    } else if (limit_ev && wait_rc == WAIT_OBJECT_0 + 1) {
+        result.output_truncated = true;
+        result.error = "Process output exceeded limit";
+        terminated_early = true;
+    } else if (wait_rc == WAIT_FAILED) {
+        result.error = "Failed to wait for process: " + format_win32_error(::GetLastError());
+        terminated_early = true;
+    }
+
+    if (terminated_early) {
+        if (in_job) {
+            ::TerminateJobObject(job.get(), 1);
+        } else {
+            ::TerminateProcess(proc_h.get(), 1);
+        }
+        ::WaitForSingleObject(proc_h.get(), 5000);
+        if (!in_job) {
+            if (out_reader.joinable()) {
+                (void)::CancelSynchronousIo(static_cast<HANDLE>(out_reader.native_handle()));
+            }
+            if (err_reader.joinable()) {
+                (void)::CancelSynchronousIo(static_cast<HANDLE>(err_reader.native_handle()));
+            }
+        }
+    } else if (in_job) {
+        // Ensure no detached grandchild holds the stdout/stderr write handles open indefinitely.
+        ::TerminateJobObject(job.get(), 0);
+    }
+
+    if (out_reader.joinable()) out_reader.join();
+    if (err_reader.joinable()) err_reader.join();
+
+    if (!out_buf.empty() && on_stdout) {
+        if (out_buf.back() == '\r') out_buf.pop_back();
+        on_stdout(out_buf);
+    }
+    if (!err_buf.empty() && on_stderr) {
+        if (err_buf.back() == '\r') err_buf.pop_back();
+        on_stderr(err_buf);
+    }
+
+    result.output_truncated = result.output_truncated || truncated.load(std::memory_order_relaxed);
+    DWORD exit_code = 0;
+    if (::GetExitCodeProcess(proc_h.get(), &exit_code)) {
+        result.exit_code = static_cast<int>(exit_code);
+    } else {
+        result.exit_code = -1;
+    }
+    if (result.timed_out) {
+        result.exit_code = -1;
+        result.error = "Process timed out after " + std::to_string(limits.timeout_ms) + " ms";
+    } else if (result.output_truncated && result.error.empty()) {
+        result.error = "Process output exceeded limit";
+    }
+    return result;
+#else
 
     // Prepare execvp arguments and FD upper bound BEFORE fork() (async-signal-safe).
     std::vector<char*> c_argv;
@@ -391,7 +755,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
                         open_count = 0;
                         break;
                     }
-                    emit_lines(buffers[i], chunk, n, limits.max_line_bytes, *callbacks[i]);
+                    emit_lines(buffers[i], chunk, static_cast<std::size_t>(n), limits.max_line_bytes, *callbacks[i]);
                 } else if (n == 0 || (n < 0 && errno != EINTR)) {
                     if (!buffers[i].empty() && *callbacks[i]) {
                         (*callbacks[i])(buffers[i]);
@@ -417,6 +781,7 @@ ProcessResult run_process(const std::vector<std::string>& argv,
     }
 
     return result;
+#endif
 }
 
 } // namespace crux

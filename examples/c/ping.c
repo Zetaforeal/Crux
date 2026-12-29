@@ -1,10 +1,20 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <time.h>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#else
+#  include <time.h>
+#endif
 
 #include "crux/crux_c.h"
 
@@ -12,6 +22,13 @@ static void sleep_seconds(double seconds) {
     if (seconds <= 0.0) {
         return;
     }
+#ifdef _WIN32
+    DWORD ms = (DWORD)(seconds * 1000.0);
+    if (ms == 0) {
+        ms = 1;
+    }
+    Sleep(ms);
+#else
     struct timespec ts;
     ts.tv_sec = (time_t)seconds;
     ts.tv_nsec = (long)((seconds - (double)ts.tv_sec) * 1e9);
@@ -19,6 +36,7 @@ static void sleep_seconds(double seconds) {
         ts.tv_nsec = 0;
     }
     nanosleep(&ts, NULL);
+#endif
 }
 
 static void on_ping(const crux_ctx_t* ctx, void* user_data) {

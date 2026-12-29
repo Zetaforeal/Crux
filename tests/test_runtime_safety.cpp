@@ -5,11 +5,23 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <random>
 #include <string>
-#include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 #include "crux/App.hpp"
 #include "crux/Command_History.hpp"
@@ -23,6 +35,20 @@ namespace {
 class TempDir {
 public:
     TempDir() {
+#ifdef _WIN32
+        std::error_code ec;
+        auto base = std::filesystem::temp_directory_path(ec);
+        if (ec) return;
+        std::random_device rd;
+        std::mt19937_64 gen(rd());
+        for (int i = 0; i < 16; ++i) {
+            auto candidate = base / ("crux_test_" + std::to_string(gen()));
+            if (std::filesystem::create_directory(candidate, ec) && !ec) {
+                path_ = candidate.string();
+                break;
+            }
+        }
+#else
         const char* base = std::getenv("TMPDIR");
         std::string tmpl = (base && base[0] != '\0') ? std::string(base) : "/tmp";
         if (!tmpl.empty() && tmpl.back() != '/') {
@@ -32,6 +58,7 @@ public:
         if (char* created = ::mkdtemp(tmpl.data())) {
             path_ = created;
         }
+#endif
     }
 
     ~TempDir() {
@@ -49,6 +76,95 @@ public:
 
 private:
     std::string path_;
+};
+
+class ScopedPipedStdin {
+public:
+    explicit ScopedPipedStdin(const char* initial_input = nullptr) {
+#ifdef _WIN32
+        saved_ = ::GetStdHandle(STD_INPUT_HANDLE);
+        if (!::CreatePipe(&read_h_, &write_h_, nullptr, 0)) {
+            return;
+        }
+        if (initial_input != nullptr) {
+            DWORD written = 0;
+            const DWORD len = static_cast<DWORD>(std::strlen(initial_input));
+            (void)::WriteFile(write_h_, initial_input, len, &written, nullptr);
+            ::CloseHandle(write_h_);
+            write_h_ = nullptr;
+        }
+        if (::SetStdHandle(STD_INPUT_HANDLE, read_h_)) {
+            ok_ = true;
+        }
+#else
+        int pfd[2]{-1, -1};
+        if (::pipe(pfd) != 0) {
+            return;
+        }
+        if (initial_input != nullptr) {
+            const std::size_t len = std::strlen(initial_input);
+            if (::write(pfd[1], initial_input, len) != static_cast<ssize_t>(len)) {
+                ::close(pfd[0]);
+                ::close(pfd[1]);
+                return;
+            }
+            ::close(pfd[1]);
+            pfd[1] = -1;
+        }
+        saved_fd_ = ::dup(STDIN_FILENO);
+        if (saved_fd_ < 0) {
+            ::close(pfd[0]);
+            if (pfd[1] >= 0) ::close(pfd[1]);
+            return;
+        }
+        if (pfd[0] != STDIN_FILENO) {
+            if (::dup2(pfd[0], STDIN_FILENO) < 0) {
+                ::close(pfd[0]);
+                if (pfd[1] >= 0) ::close(pfd[1]);
+                ::close(saved_fd_);
+                saved_fd_ = -1;
+                return;
+            }
+            ::close(pfd[0]);
+        }
+        write_fd_ = pfd[1];
+        ok_ = true;
+#endif
+    }
+
+    ~ScopedPipedStdin() {
+#ifdef _WIN32
+        if (ok_) {
+            (void)::SetStdHandle(STD_INPUT_HANDLE, saved_);
+        }
+        if (write_h_ != nullptr) ::CloseHandle(write_h_);
+        if (read_h_ != nullptr) ::CloseHandle(read_h_);
+#else
+        if (saved_fd_ >= 0) {
+            ::dup2(saved_fd_, STDIN_FILENO);
+            ::close(saved_fd_);
+        }
+        if (write_fd_ >= 0) {
+            ::close(write_fd_);
+        }
+#endif
+    }
+
+    ScopedPipedStdin(const ScopedPipedStdin&) = delete;
+    ScopedPipedStdin& operator=(const ScopedPipedStdin&) = delete;
+
+    bool ok() const noexcept { return ok_; }
+
+private:
+    bool ok_ = false;
+#ifdef _WIN32
+    HANDLE saved_ = nullptr;
+    HANDLE read_h_ = nullptr;
+    HANDLE write_h_ = nullptr;
+#else
+    int saved_fd_ = -1;
+    int write_fd_ = -1;
+#endif
 };
 
 } // namespace
@@ -101,20 +217,23 @@ int main() {
         CRUX_CHECK(n2 && *n2 == "git");
 
         const std::string path = tmp.child("hist.txt");
-        const std::string sym = tmp.child("hist_sym.txt");
 
         CRUX_CHECK(hist.save(path));
+#ifndef _WIN32
+        const std::string sym = tmp.child("hist_sym.txt");
         struct stat st{};
         CRUX_CHECK(::stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
 
         CRUX_CHECK(::symlink(path.c_str(), sym.c_str()) == 0);
+        crux::Command_History loaded_sym(10);
+        CRUX_CHECK(!loaded_sym.load(sym));
+#endif
         crux::Command_History loaded(10);
-        CRUX_CHECK(!loaded.load(sym));
         CRUX_CHECK(loaded.load(path));
         CRUX_CHECK(loaded.snapshot() == snap);
     }
 
-    // 3. Process_Runner: incremental emit_lines & grandchild process group cleanup on timeout
+    // 3. Process_Runner: incremental emit_lines & child/grandchild cleanup on timeout
     {
         std::vector<std::string> lines;
         crux::ProcessLimits lim;
@@ -122,6 +241,27 @@ int main() {
         lim.max_line_bytes = 20;
         lim.max_total_bytes = 1024 * 1024;
 
+#ifdef _WIN32
+        auto res = crux::run_process(
+            {"cmd.exe", "/c", "echo a& echo b& echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx& <nul set /p=last"},
+            [&](const std::string& l) { lines.push_back(l); },
+            {},
+            lim);
+        CRUX_CHECK(res.launched && res.exit_code == 0);
+        CRUX_CHECK(lines.size() == 6);
+        if (lines.size() == 6) {
+            CRUX_CHECK(lines[0] == "a" && lines[1] == "b");
+            CRUX_CHECK(lines[2] == std::string(20, 'x'));
+            CRUX_CHECK(lines[3] == std::string(20, 'x'));
+            CRUX_CHECK(lines[4] == std::string(10, 'x'));
+            CRUX_CHECK(lines[5] == "last");
+        }
+
+        crux::ProcessLimits tlim;
+        tlim.timeout_ms = 300;
+        auto tres = crux::run_process({"cmd.exe", "/c", "ping -n 10 127.0.0.1 >nul"}, {}, {}, tlim);
+        CRUX_CHECK(tres.launched && tres.timed_out);
+#else
         auto res = crux::run_process(
             {"sh", "-c", "printf 'a\\r\\nb\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\nlast'"},
             [&](const std::string& l) { lines.push_back(l); },
@@ -141,20 +281,23 @@ int main() {
         tlim.timeout_ms = 200;
         auto tres = crux::run_process({"sh", "-c", "sleep 30 & wait"}, {}, {}, tlim);
         CRUX_CHECK(tres.launched && tres.timed_out);
+#endif
     }
 
     // 4. Logger: 0600 permission, symlink rejection, and concurrent set_listener(nullptr) safety
     {
         const std::string real_log = tmp.child("real.log");
-        const std::string sym_log = tmp.child("sym.log");
 
         crux::Logger logger(64);
         CRUX_CHECK(logger.set_log_file(real_log));
+#ifndef _WIN32
+        const std::string sym_log = tmp.child("sym.log");
         struct stat st{};
         CRUX_CHECK(::stat(real_log.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
 
         CRUX_CHECK(::symlink(real_log.c_str(), sym_log.c_str()) == 0);
         CRUX_CHECK(!logger.set_log_file(sym_log));
+#endif
         logger.set_log_file("");
 
         std::atomic<bool> stop{false};
@@ -213,14 +356,8 @@ int main() {
 
     // 6. Cross-thread App::stop() wakes a blocked non-TTY App::run() cleanly
     {
-        int pfd[2]{-1, -1};
-        CRUX_CHECK(::pipe(pfd) == 0);
-        const int saved_stdin = ::dup(STDIN_FILENO);
-        CRUX_CHECK(saved_stdin >= 0);
-        if (pfd[0] != STDIN_FILENO) {
-            CRUX_CHECK(::dup2(pfd[0], STDIN_FILENO) >= 0);
-            ::close(pfd[0]);
-        }
+        ScopedPipedStdin piped;
+        CRUX_CHECK(piped.ok());
 
         crux::App app("CrossThreadStop");
         app.set_console_sink([](const std::string&, bool) {});
@@ -237,10 +374,6 @@ int main() {
         stopper.join();
         CRUX_CHECK(rc == 0);
         CRUX_CHECK(!app.is_running());
-
-        ::dup2(saved_stdin, STDIN_FILENO);
-        ::close(saved_stdin);
-        ::close(pfd[1]);
     }
 
     // 7. Multiline App::print() and App::print_error() split cleanly on '\n' (and strip '\r').
@@ -358,22 +491,9 @@ int main() {
             app.stop();
         });
 
-        int pfd[2]{-1, -1};
-        CRUX_CHECK(::pipe(pfd) == 0);
-        const char* script = "wizard\nalice\ns3cr3t\n2\n\n";
-        CRUX_CHECK(::write(pfd[1], script, std::strlen(script)) ==
-                   static_cast<ssize_t>(std::strlen(script)));
-        ::close(pfd[1]);
-
-        int saved_stdin = ::dup(STDIN_FILENO);
-        CRUX_CHECK(saved_stdin >= 0);
-        CRUX_CHECK(::dup2(pfd[0], STDIN_FILENO) >= 0);
-        ::close(pfd[0]);
-
+        ScopedPipedStdin piped("wizard\nalice\ns3cr3t\n2\n\n");
+        CRUX_CHECK(piped.ok());
         CRUX_CHECK(app.run() == 0);
-
-        ::dup2(saved_stdin, STDIN_FILENO);
-        ::close(saved_stdin);
 
         CRUX_CHECK(got_user == "alice");
         CRUX_CHECK(got_pass == "s3cr3t");

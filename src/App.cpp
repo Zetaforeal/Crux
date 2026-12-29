@@ -5,14 +5,25 @@
 #include <cmath>
 #include <cerrno>
 #include <exception>
-#include <fcntl.h>
 #include <filesystem>
 #include <iostream>
-#include <poll.h>
-#include <termios.h>
 #include <thread>
-#include <unistd.h>
 #include <utility>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <termios.h>
+#  include <unistd.h>
+#endif
 
 #include "crux/Registry.hpp"
 #include "crux/Tui.hpp"
@@ -573,7 +584,7 @@ void App::register_builtins() {
 }
 
 void App::stop() {
-    stop_requested_.store(true, std::memory_order_release);
+    stop_requested_.store(true, std::memory_order_seq_cst);
     std::lock_guard lock(stop_mu_);
     if (stop_callback_) {
         stop_callback_();
@@ -648,7 +659,19 @@ int App::run() {
     };
 
     int rc = 0;
-    if (::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO)) {
+#ifdef _WIN32
+    DWORD in_mode = 0;
+    DWORD out_mode = 0;
+    const bool is_tty = (::GetConsoleMode(::GetStdHandle(STD_INPUT_HANDLE), &in_mode) != 0) &&
+                        (::GetConsoleMode(::GetStdHandle(STD_OUTPUT_HANDLE), &out_mode) != 0);
+#else
+    const bool is_tty = (::isatty(STDIN_FILENO) != 0) && (::isatty(STDOUT_FILENO) != 0);
+#endif
+    if (is_tty) {
+#ifdef _WIN32
+        ::SetConsoleOutputCP(CP_UTF8);
+        ::SetConsoleCP(CP_UTF8);
+#endif
         ConsoleSink saved_sink;
         ConsoleClearSink saved_clear;
         {
@@ -696,6 +719,239 @@ int App::run() {
     } else {
         print(name_ + " ready. Type 'help' for available commands.");
 
+#ifdef _WIN32
+        struct NonTtyState {
+            std::mutex mu;
+            std::thread::id run_thread_id;
+            std::atomic<bool>* stop_requested = nullptr;
+            bool closed = false;
+            HANDLE run_thread_handle = nullptr;
+            HANDLE h_stdin = ::GetStdHandle(STD_INPUT_HANDLE);
+            std::atomic<bool> in_read{false};
+            std::string read_buf;
+            std::size_t buf_pos = 0;
+            bool eof_reached = false;
+
+            bool next_char(int& out_ch, bool wipe_tmp) {
+                while (true) {
+                    if (buf_pos < read_buf.size()) {
+                        out_ch = static_cast<unsigned char>(read_buf[buf_pos++]);
+                        return true;
+                    }
+                    if (eof_reached || closed || stop_requested->load(std::memory_order_acquire)) {
+                        return false;
+                    }
+                    if (h_stdin == INVALID_HANDLE_VALUE || h_stdin == nullptr) {
+                        eof_reached = true;
+                        return false;
+                    }
+                    char tmp[1024];
+                    DWORD n = 0;
+                    in_read.store(true, std::memory_order_seq_cst);
+                    if (stop_requested->load(std::memory_order_seq_cst)) {
+                        in_read.store(false, std::memory_order_relaxed);
+                        return false;
+                    }
+                    const BOOL ok = ::ReadFile(h_stdin, tmp, sizeof(tmp), &n, nullptr);
+                    in_read.store(false, std::memory_order_release);
+                    if (!ok) {
+                        eof_reached = true;
+                        return false;
+                    }
+                    if (n == 0) {
+                        eof_reached = true;
+                        return false;
+                    }
+                    read_buf.assign(tmp, static_cast<std::size_t>(n));
+                    if (wipe_tmp) {
+                        volatile char* p = tmp;
+                        for (DWORD i = 0; i < n; ++i) p[i] = '\0';
+                    }
+                    buf_pos = 0;
+                }
+            }
+
+            bool read_line(std::string& out, bool& overlong, bool secret) {
+                out.clear();
+                overlong = false;
+                int ch = 0;
+                bool got_any = false;
+                while (next_char(ch, secret)) {
+                    got_any = true;
+                    if (ch == '\n') {
+                        break;
+                    }
+                    if (out.size() < kMaxNonTtyLineBytes) {
+                        out.push_back(static_cast<char>(ch));
+                    } else {
+                        overlong = true;
+                    }
+                }
+                if (secret && buf_pos == read_buf.size()) {
+                    detail::wipe_string(read_buf);
+                    buf_pos = 0;
+                }
+                if (!got_any || stop_requested->load(std::memory_order_acquire)) {
+                    if (secret) detail::wipe_string(out);
+                    return false;
+                }
+                if (!out.empty() && out.back() == '\r') {
+                    out.pop_back();
+                }
+                return true;
+            }
+
+            ~NonTtyState() {
+                if (run_thread_handle != nullptr) {
+                    ::CloseHandle(run_thread_handle);
+                }
+            }
+        };
+
+        auto ntty = std::make_shared<NonTtyState>();
+        ntty->run_thread_id = std::this_thread::get_id();
+        ntty->stop_requested = &stop_requested_;
+        ntty->run_thread_handle = ::OpenThread(THREAD_TERMINATE, FALSE, ::GetCurrentThreadId());
+        if (ntty->run_thread_handle != nullptr) {
+            HANDLE th = ntty->run_thread_handle;
+            set_stop_cb([ntty, th]() {
+                // CancelSynchronousIo is edge-triggered: retry briefly if run_thread
+                // is between checking stop_requested and entering kernel ReadFile.
+                for (int attempt = 0; attempt < 20; ++attempt) {
+                    if (::CancelSynchronousIo(th) != 0) {
+                        break;
+                    }
+                    if (::GetLastError() != ERROR_NOT_FOUND ||
+                        !ntty->in_read.load(std::memory_order_seq_cst)) {
+                        break;
+                    }
+                    ::Sleep(1);
+                }
+            });
+        }
+
+        struct PipeGuard {
+            decltype(set_stop_cb)& clear_stop;
+            decltype(set_interactive_cb)& clear_interactive;
+            std::shared_ptr<NonTtyState> state;
+            ~PipeGuard() {
+                clear_stop(nullptr);
+                clear_interactive(nullptr, nullptr);
+                std::lock_guard lock(state->mu);
+                state->closed = true;
+                detail::wipe_string(state->read_buf);
+            }
+        } pipe_guard{set_stop_cb, set_interactive_cb, ntty};
+
+        set_interactive_cb(
+            [ntty](std::string_view title, std::string_view /*placeholder*/, bool secret)
+                -> std::optional<std::string> {
+                if (std::this_thread::get_id() != ntty->run_thread_id) {
+                    return std::nullopt;
+                }
+                std::lock_guard lock(ntty->mu);
+                if (ntty->closed) {
+                    return std::nullopt;
+                }
+                std::string safe_title = detail::sanitize_text(title, true, false, 128);
+                std::cout << (safe_title.empty() ? "Input" : safe_title) << "> " << std::flush;
+
+                struct EchoGuard {
+                    HANDLE h = nullptr;
+                    DWORD saved = 0;
+                    bool active = false;
+                    EchoGuard(HANDLE hin, bool disable) : h(hin) {
+                        if (disable && h != nullptr && h != INVALID_HANDLE_VALUE &&
+                            ::GetConsoleMode(h, &saved) != 0) {
+                            if (::SetConsoleMode(h, saved & ~static_cast<DWORD>(ENABLE_ECHO_INPUT)) != 0) {
+                                active = true;
+                            }
+                        }
+                    }
+                    ~EchoGuard() {
+                        if (active) {
+                            (void)::SetConsoleMode(h, saved);
+                            std::cout << "\n" << std::flush;
+                        }
+                    }
+                } echo_guard(ntty->h_stdin, secret);
+
+                std::string answer;
+                bool overlong = false;
+                if (!ntty->read_line(answer, overlong, secret) || overlong) {
+                    if (secret) detail::wipe_string(answer);
+                    return std::nullopt;
+                }
+                return answer;
+            },
+            [ntty](std::string_view title, const std::vector<std::string>& items)
+                -> std::optional<std::size_t> {
+                if (items.empty() || std::this_thread::get_id() != ntty->run_thread_id) {
+                    return std::nullopt;
+                }
+                std::lock_guard lock(ntty->mu);
+                if (ntty->closed) {
+                    return std::nullopt;
+                }
+                std::string safe_title = detail::sanitize_text(title, true, false, 128);
+                if (!safe_title.empty()) {
+                    std::cout << safe_title << "\n";
+                }
+                for (std::size_t i = 0; i < items.size(); ++i) {
+                    std::cout << "  " << (i + 1) << ". "
+                              << detail::sanitize_text(items[i], true, false, 128) << "\n";
+                }
+                std::cout << "Select (1-" << items.size() << ")> " << std::flush;
+                std::string answer;
+                bool overlong = false;
+                if (!ntty->read_line(answer, overlong, false) || overlong) {
+                    return std::nullopt;
+                }
+                std::size_t s = 0;
+                while (s < answer.size() && std::isspace(static_cast<unsigned char>(answer[s]))) ++s;
+                std::size_t e = answer.size();
+                while (e > s && std::isspace(static_cast<unsigned char>(answer[e - 1]))) --e;
+                if (s == e) {
+                    return std::nullopt;
+                }
+                std::size_t val = 0;
+                for (std::size_t i = s; i < e; ++i) {
+                    if (!std::isdigit(static_cast<unsigned char>(answer[i]))) {
+                        return std::nullopt;
+                    }
+                    val = val * 10 + static_cast<std::size_t>(answer[i] - '0');
+                    if (val > items.size()) {
+                        return std::nullopt;
+                    }
+                }
+                if (val == 0) {
+                    return std::nullopt;
+                }
+                return val - 1;
+            });
+
+        std::string line;
+        while (!stop_requested_.load(std::memory_order_acquire)) {
+            std::cout << name_ << "> " << std::flush;
+            bool overlong = false;
+            bool got = false;
+            {
+                std::lock_guard lock(ntty->mu);
+                got = ntty->read_line(line, overlong, false);
+            }
+            if (!got) {
+                break;
+            }
+            if (overlong) {
+                print_error("Error: Input line exceeds maximum length");
+                continue;
+            }
+            if (line.empty()) {
+                continue;
+            }
+            execute_line(line);
+        }
+#else
         struct NonTtyState {
             std::mutex mu;
             std::thread::id run_thread_id;
@@ -927,6 +1183,7 @@ int App::run() {
             }
             execute_line(line);
         }
+#endif
     }
 
     if (!history_file_.empty() && !history_.save(history_file_)) {

@@ -3,12 +3,26 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <cwchar>
+#include <random>
 #include <unordered_set>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 #include "crux/Command_Tree.hpp"
 #include "Text_Sanitize.hpp"
@@ -49,6 +63,18 @@ std::optional<std::string> normalize_history_line(std::string_view line) {
     return clean;
 }
 
+#ifdef _WIN32
+std::optional<std::wstring> utf8_to_wide(std::string_view s) {
+    if (s.empty()) return std::wstring{};
+    const int n = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                        s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return std::nullopt;
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                          s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+#else
 bool write_all(int fd, const char* data, std::size_t len) noexcept {
     std::size_t written = 0;
     while (written < len) {
@@ -61,6 +87,7 @@ bool write_all(int fd, const char* data, std::size_t len) noexcept {
     }
     return true;
 }
+#endif
 
 } // namespace
 
@@ -165,6 +192,50 @@ bool Command_History::load(const std::string& file_path) {
         return false;
     }
 
+    std::string raw;
+#ifdef _WIN32
+    auto wpath = utf8_to_wide(file_path);
+    if (!wpath) {
+        return false;
+    }
+    HANDLE h = ::CreateFileW(wpath->c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                             OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION fi{};
+    if (::GetFileType(h) != FILE_TYPE_DISK ||
+        !::GetFileInformationByHandle(h, &fi) ||
+        (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        ::CloseHandle(h);
+        return false;
+    }
+    const std::uint64_t file_bytes =
+        (static_cast<std::uint64_t>(fi.nFileSizeHigh) << 32) |
+        static_cast<std::uint64_t>(fi.nFileSizeLow);
+    if (file_bytes > kMaxHistoryFileBytes) {
+        ::CloseHandle(h);
+        return false;
+    }
+    raw.reserve(static_cast<std::size_t>(file_bytes));
+    char buf[8192];
+    while (true) {
+        DWORD n = 0;
+        if (!::ReadFile(h, buf, sizeof(buf), &n, nullptr)) {
+            ::CloseHandle(h);
+            return false;
+        }
+        if (n == 0) break;
+        if (raw.size() + static_cast<std::size_t>(n) > kMaxHistoryFileBytes) {
+            ::CloseHandle(h);
+            return false;
+        }
+        raw.append(buf, static_cast<std::size_t>(n));
+    }
+    ::CloseHandle(h);
+#else
     int fd = ::open(file_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         return false;
@@ -177,7 +248,6 @@ bool Command_History::load(const std::string& file_path) {
         return false;
     }
 
-    std::string raw;
     raw.reserve(static_cast<std::size_t>(st.st_size));
     char buf[8192];
     while (true) {
@@ -195,6 +265,7 @@ bool Command_History::load(const std::string& file_path) {
         raw.append(buf, static_cast<std::size_t>(n));
     }
     ::close(fd);
+#endif
 
     // Split lines and deduplicate from newest to oldest in O(file_bytes).
     std::vector<std::string_view> lines;
@@ -260,6 +331,58 @@ bool Command_History::save(const std::string& file_path) const {
         }
     }
 
+#ifdef _WIN32
+    auto wtarget = utf8_to_wide(file_path);
+    if (!wtarget) {
+        return false;
+    }
+    thread_local std::mt19937_64 gen(std::random_device{}());
+    std::uniform_int_distribution<std::uint64_t> dist;
+
+    HANDLE h = INVALID_HANDLE_VALUE;
+    std::wstring wtmp;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        wchar_t suffix[32]{};
+        std::swprintf(suffix, 32, L".tmp.%016llx", static_cast<unsigned long long>(dist(gen)));
+        wtmp = *wtarget + suffix;
+        h = ::CreateFileW(wtmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                          FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        if (::GetLastError() != ERROR_FILE_EXISTS) {
+            return false;
+        }
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    bool ok = true;
+    std::size_t written = 0;
+    while (ok && written < payload.size()) {
+        const DWORD chunk = static_cast<DWORD>(
+            std::min<std::size_t>(payload.size() - written, 1U << 20));
+        DWORD n = 0;
+        if (!::WriteFile(h, payload.data() + written, chunk, &n, nullptr) || n == 0) {
+            ok = false;
+            break;
+        }
+        written += static_cast<std::size_t>(n);
+    }
+    if (ok && !::FlushFileBuffers(h)) {
+        ok = false;
+    }
+    if (!::CloseHandle(h)) {
+        ok = false;
+    }
+    if (!ok || !::MoveFileExW(wtmp.c_str(), wtarget->c_str(),
+                              MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        ::DeleteFileW(wtmp.c_str());
+        return false;
+    }
+    return true;
+#else
     std::string tmp_template = file_path + ".tmp.XXXXXX";
 #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     int fd = ::mkostemp(tmp_template.data(), O_CLOEXEC);
@@ -294,6 +417,7 @@ bool Command_History::save(const std::string& file_path) const {
         return false;
     }
     return true;
+#endif
 }
 
 std::vector<std::string> Command_History::snapshot() const {
