@@ -4,6 +4,9 @@
 
 **一个现代化、高性能的 TUI 应用框架。**
 
+[![CI](https://github.com/Zetaforeal/Crux/actions/workflows/ci.yml/badge.svg)](https://github.com/Zetaforeal/Crux/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/crux-tui?color=blue)](https://pypi.org/project/crux-tui/)
+![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-informational)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 ![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
@@ -19,6 +22,36 @@
 ---
 
 Crux 让你专注业务逻辑本身，由框架统一接管交互式 TUI、命令解析、实时自动补全、状态栏/进度条、交互式问答与选择器、历史记录与异步日志——支持 **C++20** 原生开发，同时通过纯净的共享 C11 ABI（`libcrux.so` / `libcrux.dylib` / `crux.dll`）无缝接入 **C11**、**Python** 与 **Go**，原生覆盖 **Linux / macOS / Windows**。
+
+## 10 秒上手体验
+
+无需安装 CMake 或 C++ 编译器，直接装预编译包即可体验完整交互式 TUI（实时高亮、`Tab` 模糊补全、原生进度条、`F2` 日志抽屉）：
+
+```bash
+pip install crux-tui
+```
+
+```python
+import time
+import crux
+
+with crux.App("Demo") as app:
+    app.set_status("env", "local")
+
+    @app.command("ping [--count: int(1..100)=3] [--msg: string=pong]", "运行演示 ping")
+    def on_ping(ctx: crux.Context) -> None:
+        n, msg = ctx.get_int("count"), ctx.get_str("msg")
+        for i in range(1, n + 1):
+            app.set_progress("Pinging", i / n, f"{i}/{n}")
+            app.print(f"[{i}/{n}] {msg}")
+            app.log(crux.LogLevel.INFO, "ping", f"sent #{i}")
+            time.sleep(0.15)
+        app.clear_progress()
+
+    app.run()
+```
+
+> 跑起来后可以试试输入 `pi` 按 `Tab` 补全、执行 `ping --count 5 --msg hello`，或按 `F2` 拉出实时日志抽屉。
 
 ## 核心特性
 

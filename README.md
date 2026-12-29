@@ -4,6 +4,9 @@
 
 **A modern, high-performance TUI application framework.**
 
+[![CI](https://github.com/Zetaforeal/Crux/actions/workflows/ci.yml/badge.svg)](https://github.com/Zetaforeal/Crux/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/crux-tui?color=blue)](https://pypi.org/project/crux-tui/)
+![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-informational)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
 ![C11 ABI](https://img.shields.io/badge/ABI-C11-green)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-yellow)
@@ -18,6 +21,36 @@
 ---
 
 Crux lets you focus on application logic while the framework handles the interactive TUI, command parsing, live autocomplete, status/progress bar, interactive prompts/pickers, history, and unified logging — natively in **C++20**, or from **C11**, **Python**, and **Go** via a clean shared C ABI (`libcrux.so` / `libcrux.dylib` / `crux.dll`) across **Linux**, **macOS**, and **Windows**.
+
+## Try It in 10 Seconds
+
+No CMake or C++ compiler required — install the self-contained wheel and run a full interactive TUI (with live highlighting, `Tab` fuzzy completion, progress bar, and `F2` log drawer):
+
+```bash
+pip install crux-tui
+```
+
+```python
+import time
+import crux
+
+with crux.App("Demo") as app:
+    app.set_status("env", "local")
+
+    @app.command("ping [--count: int(1..100)=3] [--msg: string=pong]", "Run a demo ping")
+    def on_ping(ctx: crux.Context) -> None:
+        n, msg = ctx.get_int("count"), ctx.get_str("msg")
+        for i in range(1, n + 1):
+            app.set_progress("Pinging", i / n, f"{i}/{n}")
+            app.print(f"[{i}/{n}] {msg}")
+            app.log(crux.LogLevel.INFO, "ping", f"sent #{i}")
+            time.sleep(0.15)
+        app.clear_progress()
+
+    app.run()
+```
+
+> Try typing `pi` + `Tab`, running `ping --count 5 --msg hello`, or pressing `F2` to toggle the live log drawer.
 
 ## Features
 
