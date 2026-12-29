@@ -23,21 +23,21 @@ Crux 是一个用 C++20 编写的高性能、开箱即用的**交互式终端命
 
 ## 为什么选择 Crux？
 
-从零写一个好用的交互式命令行工具，往往要自己拼接命令解析、实时高亮、模糊补全、历史记录、状态栏/进度条、交互式问答，还要处理后台日志不把输入框刷乱的问题。
-
-Crux 把这一整套交互式命令台层直接打包好了：
+我们为您提供了一套完整的tui界面，日志系统以及简便的命令注册框架，让您能专注于真正的业务需求，而能简单地获得一个包装完好，交互简单的程序。
 
 - **声明式注册命令** — 一行 Pattern 字符串同时定义参数类型、范围校验、枚举、默认值和任意顺序 `--选项`。
 - **输出、日志与输入彻底解耦** — 后台线程随时 `print()`、更新进度条或写结构化日志，绝不打断或刷乱用户输入。
 - **一套原生内核，多语言复用** — 零第三方依赖的 Python（`ctypes`）和 Go（`cgo`）绑定共享同一套 C++20 核心引擎。
 
-## 10 秒上手体验
+## 快速开始
 
-无需安装 CMake 或 C++ 编译器，直接安装内嵌 `libcrux` 的预编译 wheel（覆盖 Linux `manylinux_2_28_x86_64` / macOS `arm64` / Windows `x64`）：
+您可以直接安装内嵌 `libcrux` 的预编译 wheel（覆盖 Linux `manylinux_2_28_x86_64` / macOS `arm64` / Windows `x64`）：
 
 ```bash
 pip install crux-tui
 ```
+
+示例代码:
 
 ```python
 import time
@@ -59,16 +59,14 @@ with crux.App("Demo") as app:
     app.run()
 ```
 
-> 跑起来后可以试试输入 `pi` 按 `Tab` 补全、执行 `ping --count 5 --msg hello`，或按 `F2` 拉出实时日志抽屉。
-
 ## 核心特性
 
-- **声明式命令树** — Brigadier 风格 Pattern 注册，支持必填/可选位置参数、数值范围校验、枚举、任意顺序 `--选项`，以及 `disable_builtin()` 按需释放内置命令名。
-- **实时语法高亮与模糊补全** — 单趟词法分析、实时彩色高亮、精确 `^` 错误位置指示、位图剪枝滚动 DP 模糊匹配，以及 `Tab` / `↑` / `↓` 候选滚动。
+- **声明式命令树** — Brigadier 风格 Pattern 注册，支持必填/可选位置参数、数值范围校验、枚举、任意顺序选项，以及按需释放内置命令名。
+- **实时语法高亮与模糊补全** — 单趟词法分析、实时彩色高亮、精确错误位置指示、位图剪枝滚动 DP 模糊匹配，以及候选滚动。
 - **状态栏、进度条与交互式向导** — 线程安全的原位状态徽章（`set_status`）、原生进度条（`set_progress`）、多步 `prompt` / 密码掩码 `prompt_secret`（不入历史不落日志）、`↑↓` 列表选择器 `pick` 与自定义快捷键（`on_interrupt` / `bind_key`）。
-- **Fish 风格命令历史** — 前缀感知历史检索、未提交草稿保留、自动去重、`ignorespace` 隐私忽略与原子持久化。
-- **异步统一日志系统** — 线程安全的滚动文件日志搭配内存环形缓冲与 `F2` 实时日志抽屉，与普通控制台输出完全解耦。
-- **纯净跨语言 C11 ABI** — 严格导出 30 个 `crux_*` 符号，零 C++ 符号泄漏，内置 `crux_abi_version()` / `crux_last_error()`，提供零第三方依赖的 Python 与 Go 绑定。
+- **命令历史** — 前缀感知历史检索、未提交草稿保留、自动去重、隐私忽略与原子持久化。
+- **异步统一日志系统** — 线程安全的滚动文件日志搭配内存环形缓冲与实时日志抽屉，与普通控制台输出完全解耦。
+
 
 ## 多语言接入文档
 
@@ -79,7 +77,7 @@ with crux.App("Demo") as app:
 | **C11** | [docs/C11.md](docs/C11.md) | [examples/c/ping.c](examples/c/ping.c) |
 | **Go (CGO)** | [docs/GO.md](docs/GO.md) | [examples/go/ping.go](examples/go/ping.go) |
 
-> 想为 Rust、Node.js、Zig 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 30 符号 C ABI 规范即可直接接入。
+> 想为 Rust、Node.js、Zig 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 30 符号 C ABI 规范即可直接接入。此处接受AI自动化代码，感谢您的贡献！
 
 ## 速查参考
 

@@ -23,21 +23,21 @@ Crux is a high-performance, batteries-included **interactive command-console fra
 
 ## Why Crux?
 
-Building a polished interactive CLI tool usually means wiring up command parsing, fuzzy autocomplete, syntax highlighting, command history, a live status/progress bar, interactive prompts, and a separate log view that doesn't clobber user input.
-
-Crux handles the entire interactive console layer for you:
+Crux provides a complete TUI interface, logging system, and simple command registration framework, so you can focus on your actual application logic and easily ship a well-packaged, easy-to-use interactive program.
 
 - **Register commands declaratively** — describe arguments, types, ranges, enums, and `--flags` in a single pattern string.
 - **Keep output, logs, and input cleanly separated** — background threads can `print()`, update progress bars, and emit structured logs without corrupting the prompt.
 - **One native core, multiple languages** — zero-dependency Python (`ctypes`) and Go (`cgo`) bindings share the exact same C++20 engine.
 
-## Quick Start (10 Seconds)
+## Quick Start
 
-install the pre-built wheel (bundles `libcrux` for Linux `manylinux_2_28_x86_64`, macOS `arm64`, and Windows `x64`):
+Install the pre-built wheel with bundled `libcrux` (Linux `manylinux_2_28_x86_64`, macOS `arm64`, and Windows `x64`):
 
 ```bash
 pip install crux-tui
 ```
+
+Example:
 
 ```python
 import time
@@ -59,16 +59,13 @@ with crux.App("Demo") as app:
     app.run()
 ```
 
-> Try typing `pi` + `Tab`, running `ping --count 5 --msg hello`, or pressing `F2` to toggle the live log drawer.
-
 ## Features
 
-- **Declarative Command Tree** — Brigadier-style pattern registration supporting required/optional positional arguments, numeric ranges, enums, arbitrary-order `--options`, and `disable_builtin()` to reclaim built-in names.
-- **Live Highlighting & Fuzzy Autocomplete** — Single-pass tokenizer with real-time syntax coloring, `^` error pointers, bitmap-pruned DP fuzzy matching, and `Tab` / `↑` / `↓` candidate cycling.
+- **Declarative Command Tree** — Brigadier-style pattern registration supporting required/optional positional arguments, numeric ranges, enums, arbitrary-order options, and reclaiming built-in command names on demand.
+- **Live Highlighting & Fuzzy Autocomplete** — Single-pass tokenizer with real-time syntax coloring, precise error position indicators, bitmap-pruned DP fuzzy matching, and candidate scrolling.
 - **Status Bar, Progress Gauge & Interactive Prompts** — Thread-safe `set_status`, native `set_progress` gauge, multi-step `prompt` / masked `prompt_secret` (never logged or saved to history), `↑↓` list `pick`, and custom hotkeys (`on_interrupt` / `bind_key`).
-- **Fish-Style Command History** — Prefix-aware navigation, draft preservation, deduplication, `ignorespace` privacy filtering, and atomic persistence.
-- **Async Unified Logging** — Thread-safe rotating file logger paired with an in-memory ring buffer and an `F2` live log drawer, decoupled from standard console output.
-- **Strict Cross-Language C11 ABI** — Exactly 30 exported `crux_*` symbols, zero leaked C++ symbols, `crux_abi_version()` / `crux_last_error()`, and zero-dependency Python & Go bindings.
+- **Command History** — Prefix-aware navigation, draft preservation, deduplication, privacy filtering, and atomic persistence.
+- **Async Unified Logging** — Thread-safe rotating file logger paired with an in-memory ring buffer and live log drawer, decoupled from standard console output.
 
 ## Language Guides
 
@@ -79,7 +76,7 @@ with crux.App("Demo") as app:
 | **C11** | [docs/C11.md](docs/C11.md) | [examples/c/ping.c](examples/c/ping.c) |
 | **Go (CGO)** | [docs/GO.md](docs/GO.md) | [examples/go/ping.go](examples/go/ping.go) |
 
-> Want to add another language (Rust, Node.js, Zig, etc.)? See [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) for the 30-symbol C ABI contract.
+> Want to add another language (Rust, Node.js, Zig, etc.)? Follow the 30-symbol C ABI contract in [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md). AI-assisted binding contributions are welcome here — thank you for contributing!
 
 ## Reference
 
