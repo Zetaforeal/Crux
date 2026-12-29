@@ -1,6 +1,6 @@
 # Crux Language Binding Specification
 
-This document defines the contract for adding a new language binding (e.g., Rust, Go, Java, Node.js, Zig, C#) on top of Crux's C11 shared library (`libcrux.so` / `libcrux.dylib`).
+This document defines the contract for adding a new language binding (e.g., Rust, Go, Java, Node.js, Zig, C#) on top of Crux's C11 shared library (`libcrux.so` / `libcrux.dylib` / `crux.dll`).
 
 ## AI-Generated Binding Policy
 
@@ -8,7 +8,7 @@ Unlike core C++20/C11 changes in `src/` and `include/`, **pure AI-generated or h
 
 However, acceptance is strictly conditional on **full compliance with this specification**:
 - Every requirement in the **FFI Contract** below is met.
-- A runnable `ping` example and an automated test suite are included and pass on **Linux and macOS CI**.
+- A runnable `ping` example, a language guide (`docs/<LANG>.md` + 1 row in `README.md` / `README_CN.md`), and an automated test suite are included and pass on **Linux, macOS, and Windows CI**.
 - All **Three Mandatory Audits** (Performance, Security & Concurrency, Conciseness) have been performed and documented in the PR description.
 
 PRs that skip tests, ignore FFI safety invariants, or dump unverified code will be closed without review.
@@ -38,6 +38,7 @@ A complete binding must cover all **30** exported `crux_*` symbols:
 
 - Binding source: `bindings/<lang>/`
 - Example app: `examples/<lang>/ping.<ext>` (matching [`examples/python/ping.py`](../examples/python/ping.py))
+- Language guide: `docs/<LANG>.md` (following [`docs/GO.md`](GO.md) / [`docs/PYTHON.md`](PYTHON.md)) + 1 table row each in [`README.md`](../README.md) and [`README_CN.md`](../README_CN.md)
 - Automated tests: `tests/test_<lang>_binding.<ext>` (or integrated into `bindings/<lang>/` and invoked from CI)
 
 ---
@@ -76,13 +77,18 @@ Every binding MUST enforce the following invariants:
 
 ---
 
-## 3. Required Example & Automated Tests
+## 3. Required Example, Documentation & Automated Tests
 
 ### Example (`examples/<lang>/ping.<ext>`)
 Must demonstrate:
 - Banner & log/history configuration
 - Required positional args (`<host: string>`) and optional named options (`[--count: int=4] [--timeout: double=1.0] [--verbose: bool=false]`)
 - `print`, `print_error`, `log`, and `stop`
+
+### Documentation (`docs/<LANG>.md` & README)
+Must include:
+- `docs/<LANG>.md` covering requirements, installation/linking on Linux/macOS/Windows, a minimal runnable example, and how to run the binding's test suite.
+- One new row in the **Language Guides** table of both [`README.md`](../README.md) and [`README_CN.md`](../README_CN.md) pointing to `docs/<LANG>.md` and `examples/<lang>/ping.<ext>` (keep full language setup inside `docs/<LANG>.md` rather than expanding the root README).
 
 ### Automated Test Suite
 Must run headlessly (piped stdin, no TTY required) and verify:
@@ -94,7 +100,7 @@ Must run headlessly (piped stdin, no TTY required) and verify:
 - Cross-thread `app.stop()` wakes a blocked non-TTY `app.run()` promptly
 - Cross-thread `print` / `log` / `set_status` / `set_progress` calls during `app.run()` do not race or crash
 - Interactive `prompt` / `prompt_secret` / `pick` over piped stdin, plus `on_interrupt` and `bind_key` registration & validation
-- **CI**: Both **Linux (`x86_64`)** and **macOS (`arm64`)** jobs in `.github/workflows/ci.yml` pass with zero warnings.
+- **CI**: **Linux (`x86_64`)**, **macOS (`arm64`)**, and **Windows (`x64`)** jobs in `.github/workflows/ci.yml` pass with zero warnings.
 
 ---
 
@@ -117,3 +123,4 @@ Before opening a PR, the contributor (or their AI agent) MUST run and verify all
 - [ ] **Zero AI slop / dead code**: no unused helpers, redundant wrapper layers, speculative abstractions, or commented-out blocks.
 - [ ] **Idiomatic, minimal API**: matches the host language's conventions while staying faithful to Crux's concepts.
 - [ ] **Signal-rich comments only**: document non-obvious FFI/lifetime invariants; no verbose tutorial-style comments restating the code.
+- [ ] **Docs & README synced**: `docs/<LANG>.md` added and linked from one table row in both `README.md` and `README_CN.md`.
