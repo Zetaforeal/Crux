@@ -17,7 +17,7 @@
 
 ---
 
-Crux lets you focus on application logic while the framework handles the interactive TUI, command parsing, live autocomplete, status/progress bar, interactive prompts/pickers, history, and unified logging — natively in **C++20**, or from **C11**, **Python**, and **Go** via a clean shared C ABI (`libcrux.so` / `libcrux.dylib`).
+Crux lets you focus on application logic while the framework handles the interactive TUI, command parsing, live autocomplete, status/progress bar, interactive prompts/pickers, history, and unified logging — natively in **C++20**, or from **C11**, **Python**, and **Go** via a clean shared C ABI (`libcrux.so` / `libcrux.dylib` / `crux.dll`) across **Linux**, **macOS**, and **Windows**.
 
 ## Features
 
@@ -27,14 +27,14 @@ Crux lets you focus on application logic while the framework handles the interac
 - **Fish-Style Command History** — Prefix-aware history navigation with draft preservation, deduplication, `ignorespace`, and atomic `0600` persistence.
 - **Unified Async Logging** — Thread-safe `spdlog` rotating file logger paired with an in-memory ring buffer and an `F2` live log drawer, decoupled from standard console output.
 - **Plugin-Based TUI & 3D ASCII Banner** — Responsive slot-based UI plugins (`Hero`, `Corner`, `Drawer`) with a zero-dependency 3D block banner that automatically adapts to terminal resizes.
-- **Cross-Language C11 ABI** — Clean 30-symbol C11 shared library (`libcrux.so` / `libcrux.dylib`) with zero leaked C++ symbols, `crux_abi_version()` / `crux_last_error()`, and zero-dependency **Python `ctypes`** and **Go CGO** bindings.
+- **Cross-Language C11 ABI** — Clean 30-symbol C11 shared library (`libcrux.so` / `libcrux.dylib` / `crux.dll`) with zero leaked C++ symbols, `crux_abi_version()` / `crux_last_error()`, and zero-dependency **Python `ctypes`** and **Go CGO** bindings.
 
 ## Quick Start
 
 ### Requirements
 
 - CMake >= 3.20
-- C++20 compiler (GCC / Clang)
+- C++20 compiler (GCC / Clang / MSVC)
 - Python 3.8+ *(optional, for Python bindings)*
 - Go 1.21+ *(optional, for Go bindings)*
 
@@ -128,9 +128,9 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 *(You can also vendor the repository and use `add_subdirectory(third_party/Crux)` + `target_link_libraries(my_app PRIVATE crux_core)`.)*
 
-### C11 (`libcrux.so` / `libcrux.dylib` Shared Library)
+### C11 (`libcrux.so` / `libcrux.dylib` / `crux.dll` Shared Library)
 
-Download a pre-built archive (`crux-v0.5.0-{linux-x86_64,macos-arm64}.tar.gz`) from [GitHub Releases](https://github.com/Zetaforeal/Crux/releases), or build from source:
+Download a pre-built archive (`crux-v0.6.0-{linux-x86_64.tar.gz,macos-arm64.tar.gz,windows-x86_64.zip}`) from [GitHub Releases](https://github.com/Zetaforeal/Crux/releases), or build from source:
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -149,14 +149,10 @@ gcc -std=c11 main.c \
 
 ### Python 3 (Pre-Built Wheel, Zero Dependencies)
 
-Install the self-contained wheel (bundles `libcrux` — no CMake or compiler required):
+Install the self-contained wheel from PyPI (bundles `libcrux` for Linux `manylinux_2_28_x86_64`, macOS `arm64`, and Windows `x64` — no CMake or compiler required):
 
 ```bash
-# Linux (x86_64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-linux_x86_64.whl
-
-# macOS (Apple Silicon / arm64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-macosx_11_0_arm64.whl
+pip install crux-tui
 ```
 
 Then import directly:

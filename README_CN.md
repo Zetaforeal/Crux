@@ -18,7 +18,7 @@
 
 ---
 
-Crux 让你专注业务逻辑本身，由框架统一接管交互式 TUI、命令解析、实时自动补全、状态栏/进度条、交互式问答与选择器、历史记录与异步日志——支持 **C++20** 原生开发，同时通过纯净的共享 C11 ABI（`libcrux.so` / `libcrux.dylib`）无缝接入 **C11**、**Python** 与 **Go**。
+Crux 让你专注业务逻辑本身，由框架统一接管交互式 TUI、命令解析、实时自动补全、状态栏/进度条、交互式问答与选择器、历史记录与异步日志——支持 **C++20** 原生开发，同时通过纯净的共享 C11 ABI（`libcrux.so` / `libcrux.dylib` / `crux.dll`）无缝接入 **C11**、**Python** 与 **Go**，原生覆盖 **Linux / macOS / Windows**。
 
 ## 核心特性
 
@@ -28,14 +28,14 @@ Crux 让你专注业务逻辑本身，由框架统一接管交互式 TUI、命�
 - **Fish 风格命令历史** — 前缀感知历史检索、未提交草稿保留、自动去重、`ignorespace` 隐私忽略与 `0600` 权限原子持久化。
 - **异步统一日志系统** — 线程安全的 `spdlog` 滚动文件日志搭配内存环形缓冲与 `F2` 实时日志抽屉，与普通控制台输出完全解耦。
 - **插件化 TUI 与动态 3D 字符画** — 响应式槽位插件架构（`Hero`、`Corner`、`Drawer`），内置零依赖 3D 立体字符画，随终端缩放自适应不崩坏。
-- **跨语言 C11 ABI** — 仅导出 30 个纯净符号的纯 C11 动态库（`libcrux.so` / `libcrux.dylib`），零 C++ 符号泄漏，内置 `crux_abi_version()` / `crux_last_error()`，并提供零第三方依赖的 **Python `ctypes`** 与 **Go CGO** 绑定。
+- **跨语言 C11 ABI** — 仅导出 30 个纯净符号的纯 C11 动态库（`libcrux.so` / `libcrux.dylib` / `crux.dll`），零 C++ 符号泄漏，内置 `crux_abi_version()` / `crux_last_error()`，并提供零第三方依赖的 **Python `ctypes`** 与 **Go CGO** 绑定。
 
 ## 快速开始
 
 ### 环境要求
 
 - CMake >= 3.20
-- 支持 C++20 的编译器（GCC / Clang）
+- 支持 C++20 的编译器（GCC / Clang / MSVC）
 - Python 3.8+ *（可选，用于 Python 绑定）*
 - Go 1.21+ *（可选，用于 Go 绑定）*
 
@@ -129,9 +129,9 @@ target_link_libraries(my_app PRIVATE crux_core)
 
 *（也可以将仓库作为子模块放入项目，通过 `add_subdirectory(third_party/Crux)` 后链接 `crux_core`。）*
 
-### C11（链接动态库 `libcrux.so` / `libcrux.dylib`）
+### C11（链接动态库 `libcrux.so` / `libcrux.dylib` / `crux.dll`）
 
-直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.5.0-{linux-x86_64,macos-arm64}.tar.gz`），或从源码自行编译：
+直接从 [GitHub Releases](https://github.com/Zetaforeal/Crux/releases) 下载预编译包（`crux-v0.6.0-{linux-x86_64.tar.gz,macos-arm64.tar.gz,windows-x86_64.zip}`），或从源码自行编译：
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -150,14 +150,10 @@ gcc -std=c11 main.c \
 
 ### Python 3（预编译 Wheel，零依赖开箱即用）
 
-直接安装内嵌 `libcrux` 动态库的自包含 `.whl` 包（无需安装 CMake 或编译器）：
+直接从 PyPI 安装内嵌 `libcrux` 动态库的自包含 `.whl` 包（覆盖 Linux `manylinux_2_28_x86_64` / macOS `arm64` / Windows `x64`，无需安装 CMake 或编译器）：
 
 ```bash
-# Linux (x86_64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-linux_x86_64.whl
-
-# macOS (Apple Silicon / arm64)
-pip install https://github.com/Zetaforeal/Crux/releases/download/v0.5.0/crux_tui-0.5.0-py3-none-macosx_11_0_arm64.whl
+pip install crux-tui
 ```
 
 安装完成后直接 `import crux` 即可使用：

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feat/windows-support']
+    branches: [main]
     paths-ignore:
       - '**.md'
       - 'docs/**'
