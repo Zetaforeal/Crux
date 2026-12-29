@@ -87,13 +87,20 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
     return lib
 
 
+def _open_cdll(path: Path) -> ctypes.CDLL:
+    if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+        with os.add_dll_directory(str(path.parent)):
+            return _bind_symbols(ctypes.CDLL(str(path)))
+    return _bind_symbols(ctypes.CDLL(str(path)))
+
+
 @functools.lru_cache(maxsize=4)
 def _load_library_cached(explicit_path: Optional[str]) -> ctypes.CDLL:
     if explicit_path:
         path = Path(explicit_path)
         if not path.is_file():
             raise FileNotFoundError(f"Crux shared library not found: {path}")
-        return _bind_symbols(ctypes.CDLL(str(path)))
+        return _open_cdll(path)
 
     names = _lib_filenames()
     here = Path(__file__).resolve()
@@ -105,7 +112,7 @@ def _load_library_cached(explicit_path: Optional[str]) -> ctypes.CDLL:
     if len(parents) >= 3:
         repo_root = parents[2]
         if (repo_root / "CMakeLists.txt").is_file():
-            for rel in ("build", "cmake-build-debug", "cmake-build-release"):
+            for rel in ("build", "build/Release", "cmake-build-debug", "cmake-build-release"):
                 search_dirs.append((repo_root / rel, False))
 
     for directory, strict_bundled in search_dirs:
@@ -118,7 +125,7 @@ def _load_library_cached(explicit_path: Optional[str]) -> ctypes.CDLL:
                 continue
             if strict_bundled and candidate.resolve().parent != resolved_dir:
                 continue
-            return _bind_symbols(ctypes.CDLL(str(candidate)))
+            return _open_cdll(candidate)
 
     for name in names:
         try:

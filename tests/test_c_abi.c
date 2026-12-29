@@ -1,6 +1,6 @@
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
-#else
+#elif !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -11,7 +11,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <direct.h>
+#  include <windows.h>
+#else
+#  include <unistd.h>
+#endif
 
 #include "crux/crux_c.h"
 
@@ -99,14 +107,22 @@ int main(void) {
     CHECK(!crux_app_set_banner(NULL, "x"));
     CHECK(!crux_app_command(NULL, "a", "d", on_check, NULL));
 
+    char tmp_dir[256];
+#ifdef _WIN32
+    char tmp_root[200];
+    DWORD tlen = GetTempPathA((DWORD)sizeof(tmp_root), tmp_root);
+    CHECK(tlen > 0 && tlen < sizeof(tmp_root));
+    snprintf(tmp_dir, sizeof(tmp_dir), "%scrux_c11_%lu", tmp_root, (unsigned long)GetCurrentProcessId());
+    (void)_mkdir(tmp_dir);
+#else
     const char* tmp_base = getenv("TMPDIR");
-    char tmp_dir[192];
     snprintf(tmp_dir, sizeof(tmp_dir), "%s/crux_c11_XXXXXX",
              (tmp_base && tmp_base[0] != '\0') ? tmp_base : "/tmp");
     CHECK(mkdtemp(tmp_dir) != NULL);
+#endif
 
-    char log_path[256];
-    char hist_path[256];
+    char log_path[320];
+    char hist_path[320];
     snprintf(log_path, sizeof(log_path), "%s/test.log", tmp_dir);
     snprintf(hist_path, sizeof(hist_path), "%s/test.hist", tmp_dir);
 
@@ -168,10 +184,20 @@ int main(void) {
     crux_app_clear_status(app, NULL);
 
     /* Feed non-TTY REPL commands through a self-contained pipe so ctest needs no external stdin. */
-    int pfd[2] = {-1, -1};
-    CHECK(pipe(pfd) == 0);
     const char* script = "check\ncheck --s world --b false --d 1.25 --i 7\nwizard\ntopsecret\n2\nshutdown\n";
     size_t total_len = strlen(script);
+#ifdef _WIN32
+    HANDLE saved_stdin = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE rd_h = NULL, wr_h = NULL;
+    CHECK(CreatePipe(&rd_h, &wr_h, NULL, 0) != 0);
+    DWORD written = 0;
+    CHECK(WriteFile(wr_h, script, (DWORD)total_len, &written, NULL) != 0);
+    CHECK(written == (DWORD)total_len);
+    CloseHandle(wr_h);
+    CHECK(SetStdHandle(STD_INPUT_HANDLE, rd_h) != 0);
+#else
+    int pfd[2] = {-1, -1};
+    CHECK(pipe(pfd) == 0);
     size_t off = 0;
     while (off < total_len) {
         ssize_t n = write(pfd[1], script + off, total_len - off);
@@ -186,8 +212,13 @@ int main(void) {
         CHECK(dup2(pfd[0], STDIN_FILENO) >= 0);
         close(pfd[0]);
     }
+#endif
 
     int rc = crux_app_run(app);
+#ifdef _WIN32
+    SetStdHandle(STD_INPUT_HANDLE, saved_stdin);
+    CloseHandle(rd_h);
+#endif
     CHECK(rc == 0);
     CHECK(st.called == 2);
     CHECK(st.last_int == 7);
@@ -203,7 +234,11 @@ int main(void) {
 
     remove(log_path);
     remove(hist_path);
+#ifdef _WIN32
+    _rmdir(tmp_dir);
+#else
     rmdir(tmp_dir);
+#endif
     puts("[PASS] test_c_abi");
     return 0;
 }

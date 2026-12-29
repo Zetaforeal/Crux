@@ -6,14 +6,25 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
-#include <fcntl.h>
 #include <mutex>
 #include <optional>
 #include <stdio.h>
 #include <string_view>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <utility>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 #include <spdlog/async_logger.h>
 #include <spdlog/details/thread_pool.h>
@@ -49,7 +60,11 @@ std::string now_timestamp() {
 
     if (tt != cached_sec) {
         std::tm tm_buf{};
+#ifdef _WIN32
+        localtime_s(&tm_buf, &tt);
+#else
         localtime_r(&tt, &tm_buf);
+#endif
         std::snprintf(cached_prefix, sizeof(cached_prefix), "%02d:%02d:%02d.",
                       tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
         cached_sec = tt;
@@ -128,6 +143,34 @@ bool Logger::set_log_file(const std::string& path,
         return true;
     }
 
+#ifdef _WIN32
+    // Reject symlinks/reparse points, directories, and non-disk files (e.g. CON/NUL/pipes).
+    const int wlen = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                           path.data(), static_cast<int>(path.size()), nullptr, 0);
+    if (wlen <= 0) {
+        return false;
+    }
+    std::wstring wpath(static_cast<std::size_t>(wlen), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                          path.data(), static_cast<int>(path.size()), wpath.data(), wlen);
+
+    HANDLE h = ::CreateFileW(wpath.c_str(), FILE_APPEND_DATA,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                             OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION fi{};
+    const bool valid_file = (::GetFileType(h) == FILE_TYPE_DISK) &&
+                            (::GetFileInformationByHandle(h, &fi) != 0) &&
+                            ((fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) &&
+                            ((fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0);
+    ::CloseHandle(h);
+    if (!valid_file) {
+        return false;
+    }
+#else
     // Reject symlinks / non-regular files and enforce 0600 permissions before spdlog opens the file.
     int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
@@ -139,12 +182,14 @@ bool Logger::set_log_file(const std::string& path,
     if (!valid_file) {
         return false;
     }
+#endif
 
     try {
         if (!impl_->thread_pool) {
             impl_->thread_pool = std::make_shared<spdlog::details::thread_pool>(8192, 1);
         }
         spdlog::file_event_handlers handlers;
+#ifndef _WIN32
         handlers.after_open = [](const spdlog::filename_t&, std::FILE* fp) {
             if (fp) {
                 if (int fd = fileno(fp); fd >= 0) {
@@ -152,8 +197,14 @@ bool Logger::set_log_file(const std::string& path,
                 }
             }
         };
+#endif
+#ifdef _WIN32
+        auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+            wpath, max_file_bytes, max_files, /*rotate_on_open=*/false, handlers);
+#else
         auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
             path, max_file_bytes, max_files, /*rotate_on_open=*/false, handlers);
+#endif
         sink->set_pattern("[%H:%M:%S.%e] [%l] %v");
 
         impl_->file_logger = std::make_shared<spdlog::async_logger>(
