@@ -16,6 +16,27 @@ from pathlib import Path
 _ALLOWED_LIB_NAMES = frozenset({"libcrux.so", "libcrux.dylib", "crux.dll", "libcrux.dll"})
 _CHUNK_SIZE = 64 * 1024
 _FIXED_DATE_TIME = (1980, 1, 1, 0, 0, 0)
+_REPO_RAW_BASE = "https://raw.githubusercontent.com/Zetaforeal/Crux/main/"
+_REPO_BLOB_BASE = "https://github.com/Zetaforeal/Crux/blob/main/"
+
+
+def _rewrite_readme_urls_for_pypi(markdown: str) -> str:
+    """Convert repo-relative image/doc paths to absolute GitHub URLs for PyPI rendering."""
+    def _rewrite_img(m: re.Match[str]) -> str:
+        prefix, url, suffix = m.group(1), m.group(2), m.group(3)
+        if url.startswith(("http://", "https://", "#")):
+            return m.group(0)
+        return f"{prefix}{_REPO_RAW_BASE}{url.lstrip('./')}{suffix}"
+
+    def _rewrite_link(m: re.Match[str]) -> str:
+        label, url = m.group(1), m.group(2)
+        if url.startswith(("http://", "https://", "#", "mailto:")):
+            return m.group(0)
+        return f"[{label}]({_REPO_BLOB_BASE}{url.lstrip('./')})"
+
+    markdown = re.sub(r'(<img\b[^>]*\bsrc=["\'])([^"\']+)(["\'])', _rewrite_img, markdown)
+    markdown = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', _rewrite_link, markdown)
+    return markdown
 
 
 def _normalize_version(raw: str) -> str:
@@ -67,7 +88,11 @@ def build_wheel(version: str, platform_tag: str, lib_path: Path, out_dir: Path) 
     if wheel_path.parent != out_dir.resolve():
         raise ValueError(f"Wheel path escapes output directory: {wheel_path}")
 
-    readme_text = readme_src.read_text(encoding="utf-8") if readme_src.is_file() else ""
+    readme_text = (
+        _rewrite_readme_urls_for_pypi(readme_src.read_text(encoding="utf-8"))
+        if readme_src.is_file()
+        else ""
+    )
     metadata = (
         "Metadata-Version: 2.1\n"
         "Name: crux-tui\n"
