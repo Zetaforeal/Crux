@@ -15,6 +15,7 @@
 #include <ftxui/component/loop.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/string.hpp>
 #include <ftxui/screen/terminal.hpp>
 
 #include "Text_Sanitize.hpp"
@@ -158,20 +159,18 @@ ftxui::Element render_suggestions_popup(const std::vector<Suggestion>& active_li
 
     Elements sug_elems;
     sug_elems.reserve(count);
-    std::size_t max_w = 0;
+    int max_w = 0;
     for (std::size_t i = window_start; i < window_start + count; ++i) {
-        max_w = std::max(max_w, active_list[i].text.size());
+        max_w = std::max(max_w, string_width(active_list[i].text));
     }
 
     for (std::size_t i = window_start; i < window_start + count; ++i) {
         const auto& s = active_list[i];
         const bool selected = completion.is_active() && (i == completion.active_index());
-        std::string pad(max_w - s.text.size() + 2, ' ');
 
         Element row = hbox({
             text(selected ? " ▸ " : "   "),
-            text(s.text) | (s.insertable ? bold : dim),
-            text(pad),
+            text(s.text) | (s.insertable ? bold : dim) | size(WIDTH, EQUAL, max_w + 2),
             text(s.description) | color(selected ? Color::Black : Color::GrayDark),
         });
         if (selected) {
