@@ -1,5 +1,6 @@
 #include "crux/crux_c.h"
 
+#include <algorithm>
 #include <cstring>
 #include <exception>
 #include <limits>
@@ -322,6 +323,52 @@ void crux_app_print_error(crux_app_t* app, const char* line) {
     if (!app || !line) return;
     try {
         app->impl.print_error(line);
+    } catch (...) {
+    }
+}
+
+void crux_app_print_styled(crux_app_t* app, const char* markup) {
+    if (!app || !markup) return;
+    try {
+        app->impl.print_styled(markup);
+    } catch (...) {
+    }
+}
+
+void crux_app_print_table(crux_app_t* app,
+                          const char* const* headers,
+                          size_t col_count,
+                          const char* const* cells,
+                          size_t row_count) {
+    if (!app || col_count == 0) return;
+    try {
+        const std::size_t eff_cols = std::min<std::size_t>(col_count, crux::kMaxTableCols);
+        const std::size_t eff_rows = (cells != nullptr) ? std::min<std::size_t>(row_count, crux::kMaxTableRows) : 0;
+
+        std::vector<std::string> hdr_vec;
+        if (headers != nullptr) {
+            hdr_vec.reserve(eff_cols);
+            for (std::size_t c = 0; c < eff_cols; ++c) {
+                hdr_vec.emplace_back(headers[c] ? headers[c] : "");
+            }
+        }
+
+        std::vector<std::vector<std::string>> row_vec;
+        if (eff_rows > 0 && eff_rows <= (std::numeric_limits<std::size_t>::max() / col_count)) {
+            row_vec.reserve(eff_rows);
+            for (std::size_t r = 0; r < eff_rows; ++r) {
+                std::vector<std::string> row;
+                row.reserve(eff_cols);
+                const std::size_t base = r * col_count;
+                for (std::size_t c = 0; c < eff_cols; ++c) {
+                    const char* val = cells[base + c];
+                    row.emplace_back(val ? val : "");
+                }
+                row_vec.push_back(std::move(row));
+            }
+        }
+
+        app->impl.print_table(hdr_vec, row_vec);
     } catch (...) {
     }
 }

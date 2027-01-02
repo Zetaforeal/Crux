@@ -27,6 +27,7 @@
 #include "crux/Command_History.hpp"
 #include "crux/Logger.hpp"
 #include "crux/Process_Runner.hpp"
+#include "crux/Style.hpp"
 #include "Text_Sanitize.hpp"
 #include "test_harness.hpp"
 
@@ -518,6 +519,69 @@ int main() {
         CRUX_CHECK(app.disable_builtin("history", &err));
         auto res = app.commands().execute_command("history");
         CRUX_CHECK(res.ok && custom_called);
+    }
+
+    // 11. Styled inline markup parser & Unicode display-width-aligned table formatter.
+    {
+        auto lines = crux::parse_styled_markup(
+            "[green bold]OK[/] [INFO] [[raw] \x1b[31mred\x1b[0m\n[cyan]line2[/]\n");
+        CRUX_CHECK(lines.size() == 2);
+        if (lines.size() == 2) {
+            CRUX_CHECK(lines[0].text == "OK [INFO] [raw] red");
+            CRUX_CHECK(lines[0].spans.size() == 1);
+            CRUX_CHECK(lines[0].spans[0].start == 0 && lines[0].spans[0].len == 2);
+            CRUX_CHECK(lines[0].spans[0].fg == crux::TextColor::Green);
+            CRUX_CHECK(lines[0].spans[0].flags == crux::kStyleBold);
+            CRUX_CHECK(lines[1].text == "line2");
+            CRUX_CHECK(lines[1].spans.size() == 1);
+            CRUX_CHECK(lines[1].spans[0].fg == crux::TextColor::Cyan);
+        }
+
+        // Multiline style inheritance & pathological '[' flood (must remain linear & safe).
+        auto multi = crux::parse_styled_markup("[yellow underline]a\nb[/]");
+        CRUX_CHECK(multi.size() == 2);
+        if (multi.size() == 2) {
+            CRUX_CHECK(multi[0].text == "a" && multi[0].spans.size() == 1);
+            CRUX_CHECK(multi[1].text == "b" && multi[1].spans.size() == 1);
+            CRUX_CHECK(multi[1].spans[0].fg == crux::TextColor::Yellow);
+            CRUX_CHECK(multi[1].spans[0].flags == crux::kStyleUnderline);
+        }
+
+        std::string flood(2000, '[');
+        auto flood_lines = crux::parse_styled_markup(flood);
+        CRUX_CHECK(flood_lines.size() == 1 && flood_lines[0].text.size() == 1000);
+
+        // Partial/invalid UTF-8 across span boundary with truncation must never underflow span len.
+        auto trunc_utf8 = crux::parse_styled_markup("[green]\x80[/][red]\x80\x80[/]", 2);
+        CRUX_CHECK(trunc_utf8.size() == 1);
+        if (trunc_utf8.size() == 1) {
+            for (const auto& sp : trunc_utf8[0].spans) {
+                CRUX_CHECK(sp.start <= trunc_utf8[0].text.size());
+                CRUX_CHECK(sp.len <= trunc_utf8[0].text.size() - sp.start);
+            }
+        }
+
+        // Table formatting with CJK + ANSI sanitization + ragged rows.
+        auto tbl = crux::format_styled_table(
+            {"名称", "Status"},
+            {{"节点1", "UP\x1b[31m"}, {"a"}});
+        CRUX_CHECK(tbl.size() == 6);
+        if (tbl.size() == 6) {
+            CRUX_CHECK(tbl[1].text.find("名称") != std::string::npos);
+            CRUX_CHECK(tbl[3].text.find("节点1") != std::string::npos);
+            CRUX_CHECK(tbl[3].text.find("\x1b") == std::string::npos);
+            CRUX_CHECK(tbl[4].text.find("a") != std::string::npos);
+        }
+
+        crux::App app("StyledTest");
+        std::vector<std::string> emitted;
+        app.set_console_sink([&](const std::string& l, bool) { emitted.push_back(l); });
+        app.print_styled("[green]hi[/]");
+        app.print_table({"K", "V"}, {{"a", "1"}});
+        CRUX_CHECK(emitted.size() == 6);
+        if (!emitted.empty()) {
+            CRUX_CHECK(emitted[0] == "hi");
+        }
     }
 
     return crux::test::finish("test_runtime_safety");

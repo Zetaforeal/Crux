@@ -41,6 +41,8 @@ func TestLifecycleAndUseAfterClose(t *testing.T) {
 		ran = true
 		_ = app.Print("hi")
 		_ = app.PrintError("warn")
+		_ = app.PrintStyled("[green bold]styled[/] [INFO]")
+		_ = app.PrintTable([]string{"ColA", "ColB"}, [][]string{{"1", "2"}})
 		_ = app.Clear()
 		_ = app.Log(crux.LogInfo, "test", "hello executed")
 	}); err != nil {
@@ -89,6 +91,8 @@ func TestLifecycleAndUseAfterClose(t *testing.T) {
 		"Command":        app.Command("x", "d", func(_ *crux.Context) {}),
 		"Print":          app.Print("x"),
 		"PrintError":     app.PrintError("x"),
+		"PrintStyled":    app.PrintStyled("x"),
+		"PrintTable":     app.PrintTable([]string{"k"}, [][]string{{"v"}}),
 		"Clear":          app.Clear(),
 		"Log":            app.Log(crux.LogInfo, "s", "m"),
 	} {
@@ -395,8 +399,8 @@ func TestCrossThreadStopAndConcurrentOutput(t *testing.T) {
 }
 
 func TestInteractivePromptPickAndHotkeys(t *testing.T) {
-	if maj, min, pat := crux.ABIVersion(); maj != 0 || min != 5 || pat != 0 {
-		t.Fatalf("ABIVersion: got %d.%d.%d, want 0.5.0", maj, min, pat)
+	if maj, min, pat := crux.ABIVersion(); maj != 0 || min != 6 || pat != 0 {
+		t.Fatalf("ABIVersion: got %d.%d.%d, want 0.6.0", maj, min, pat)
 	}
 	app, err := crux.NewApp("InteractiveGo")
 	if err != nil {

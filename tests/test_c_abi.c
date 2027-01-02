@@ -71,6 +71,11 @@ static void on_check(const crux_ctx_t* ctx, void* ud) {
 
     crux_app_print(st->app, "c_check_ok");
     crux_app_print_error(st->app, "c_err_ok");
+    crux_app_print_styled(st->app, "[green bold]c_styled_ok[/] [INFO]");
+    const char* hdrs[2] = {"Key", "Val"};
+    const char* cells[4] = {"k1", "v1", "k2", "v2"};
+    crux_app_print_table(st->app, hdrs, 2, cells, 2);
+    crux_app_print_table(st->app, NULL, 2, cells, 1);
     crux_app_log(st->app, CRUX_LOG_INFO, "c_test", "logged_from_c11");
 }
 

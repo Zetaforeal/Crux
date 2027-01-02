@@ -38,6 +38,7 @@ add_library(crux_core
     src/Logger.cpp
     src/Process_Runner.cpp
     src/Registry.cpp
+    src/Style.cpp
     src/Tui.cpp
     src/Ui_Plugin.cpp
 )

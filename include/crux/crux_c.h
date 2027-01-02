@@ -40,7 +40,7 @@ typedef void (*crux_key_cb)(void* user_data);
 
 // ABI version packed as (major << 16) | (minor << 8) | patch (each component 0..255).
 #define CRUX_ABI_VERSION_MAJOR UINT32_C(0)
-#define CRUX_ABI_VERSION_MINOR UINT32_C(5)
+#define CRUX_ABI_VERSION_MINOR UINT32_C(6)
 #define CRUX_ABI_VERSION_PATCH UINT32_C(0)
 #define CRUX_ABI_VERSION (((uint32_t)CRUX_ABI_VERSION_MAJOR << 16) | \
                           ((uint32_t)CRUX_ABI_VERSION_MINOR << 8)  | \
@@ -96,6 +96,16 @@ CRUX_API const char* crux_ctx_get_string(const crux_ctx_t* ctx, const char* name
 // Output & unified logging (thread-safe during crux_app_run)
 CRUX_API void        crux_app_print(crux_app_t* app, const char* line);
 CRUX_API void        crux_app_print_error(crux_app_t* app, const char* line);
+// Safe inline styled print (e.g. "[green bold]OK[/] server [cyan]10.0.0.1[/]"; "[[" escapes "[").
+// All text content is sanitized to block raw ANSI/CSI/OSC/C1/BiDi injection.
+CRUX_API void        crux_app_print_styled(crux_app_t* app, const char* markup);
+// Safe display-width-aligned Unicode table print.
+// headers may be NULL (headerless table). cells is a row-major flat array of (row_count * col_count) strings.
+CRUX_API void        crux_app_print_table(crux_app_t* app,
+                                          const char* const* headers,
+                                          size_t col_count,
+                                          const char* const* cells,
+                                          size_t row_count);
 CRUX_API void        crux_app_clear(crux_app_t* app);
 CRUX_API void        crux_app_log(crux_app_t* app,
                                   crux_log_level_t level,

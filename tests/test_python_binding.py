@@ -81,6 +81,9 @@ def main() -> int:
             lambda: app.set_banner("a\x00b"),
             lambda: app.set_log_file("a\x00b.log"),
             lambda: app.print("a\x00b"),
+            lambda: app.print_styled("a\x00b"),
+            lambda: app.print_table(["a\x00b"], [["1"]]),
+            lambda: app.print_table(["a"], [["1\x00"]]),
             lambda: app.command("ok\x00", "d", lambda ctx: None),
         ):
             try:
@@ -93,9 +96,12 @@ def main() -> int:
     gc.disable()
     try:
         tmp = crux.App("RefCycleTest")
-        assert crux.abi_version() == (0, 5, 0), crux.abi_version()
+        assert crux.abi_version() == (0, 6, 0), crux.abi_version()
         tmp.command("x", "desc", lambda ctx: None)
         assert tmp.last_error() == ""
+        tmp.print_styled("[green bold]OK[/] [INFO]")
+        tmp.print_table(["Host", "State"], [["node-1", "UP"]])
+        tmp.print_table(None, [["only-row"]])
         tmp.set_status("phase", "READY")
         tmp.set_progress("Build", 0.42, "42/100")
         tmp.clear_progress()

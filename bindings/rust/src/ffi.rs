@@ -1,4 +1,4 @@
-//! Raw C11 FFI declarations for `include/crux/crux_c.h` (30 exported `crux_*` symbols).
+//! Raw C11 FFI declarations for `include/crux/crux_c.h` (32 exported `crux_*` symbols).
 
 #![allow(non_camel_case_types)]
 
@@ -73,9 +73,17 @@ extern "C" {
     pub fn crux_ctx_get_bool(ctx: *const crux_ctx_t, name: *const c_char, out: *mut bool) -> bool;
     pub fn crux_ctx_get_string(ctx: *const crux_ctx_t, name: *const c_char) -> *const c_char;
 
-    // Output & Logging (4)
+    // Output & Logging (6)
     pub fn crux_app_print(app: *mut crux_app_t, line: *const c_char);
     pub fn crux_app_print_error(app: *mut crux_app_t, line: *const c_char);
+    pub fn crux_app_print_styled(app: *mut crux_app_t, markup: *const c_char);
+    pub fn crux_app_print_table(
+        app: *mut crux_app_t,
+        headers: *const *const c_char,
+        col_count: usize,
+        cells: *const *const c_char,
+        row_count: usize,
+    );
     pub fn crux_app_clear(app: *mut crux_app_t);
     pub fn crux_app_log(
         app: *mut crux_app_t,

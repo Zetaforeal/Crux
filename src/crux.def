@@ -20,6 +20,8 @@ EXPORTS
     crux_ctx_get_string
     crux_app_print
     crux_app_print_error
+    crux_app_print_styled
+    crux_app_print_table
     crux_app_clear
     crux_app_log
     crux_app_set_status

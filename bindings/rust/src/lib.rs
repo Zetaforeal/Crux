@@ -314,6 +314,58 @@ impl AppInner {
         })?
     }
 
+    fn print_styled(&self, markup: &str) -> Result<()> {
+        with_cstr(markup, |p| {
+            let g = self.acquire_in_flight()?;
+            unsafe { ffi::crux_app_print_styled(g.raw, p) };
+            Ok(())
+        })?
+    }
+
+    fn print_table(&self, headers: &[&str], rows: &[&[&str]]) -> Result<()> {
+        let mut col_count = headers.len();
+        for row in rows {
+            if row.len() > col_count {
+                col_count = row.len();
+            }
+        }
+        let mut c_headers = Vec::with_capacity(if headers.is_empty() { 0 } else { col_count });
+        if !headers.is_empty() {
+            for c in 0..col_count {
+                let s = headers.get(c).copied().unwrap_or("");
+                c_headers.push(CString::new(s).map_err(|_| Error::EmbeddedNul)?);
+            }
+        }
+        let total_cells = rows.len().saturating_mul(col_count);
+        let mut c_cells = Vec::with_capacity(total_cells);
+        for row in rows {
+            for c in 0..col_count {
+                let s = row.get(c).copied().unwrap_or("");
+                c_cells.push(CString::new(s).map_err(|_| Error::EmbeddedNul)?);
+            }
+        }
+        let g = self.acquire_in_flight()?;
+        if col_count == 0 {
+            return Ok(());
+        }
+        let hdr_ptrs: Vec<*const c_char> = c_headers.iter().map(|s| s.as_ptr()).collect();
+        let cell_ptrs: Vec<*const c_char> = c_cells.iter().map(|s| s.as_ptr()).collect();
+        let hdr_ptr = if hdr_ptrs.is_empty() {
+            ptr::null()
+        } else {
+            hdr_ptrs.as_ptr()
+        };
+        let cell_ptr = if cell_ptrs.is_empty() {
+            ptr::null()
+        } else {
+            cell_ptrs.as_ptr()
+        };
+        unsafe {
+            ffi::crux_app_print_table(g.raw, hdr_ptr, col_count, cell_ptr, rows.len());
+        }
+        Ok(())
+    }
+
     fn clear(&self) -> Result<()> {
         let g = self.acquire_in_flight()?;
         unsafe { ffi::crux_app_clear(g.raw) };
@@ -431,6 +483,16 @@ impl AppHandle {
     /// Thread-safely prints an error line to the console output.
     pub fn print_error(&self, line: &str) -> Result<()> {
         self.inner.print_error(line)
+    }
+
+    /// Thread-safely prints inline-styled text (e.g. `"[green bold]OK[/] done"`).
+    pub fn print_styled(&self, markup: &str) -> Result<()> {
+        self.inner.print_styled(markup)
+    }
+
+    /// Thread-safely prints a display-width-aligned Unicode table.
+    pub fn print_table(&self, headers: &[&str], rows: &[&[&str]]) -> Result<()> {
+        self.inner.print_table(headers, rows)
     }
 
     /// Thread-safely clears console output.
@@ -800,6 +862,12 @@ impl App {
     }
     pub fn print_error(&self, line: &str) -> Result<()> {
         self.inner.print_error(line)
+    }
+    pub fn print_styled(&self, markup: &str) -> Result<()> {
+        self.inner.print_styled(markup)
+    }
+    pub fn print_table(&self, headers: &[&str], rows: &[&[&str]]) -> Result<()> {
+        self.inner.print_table(headers, rows)
     }
     pub fn clear(&self) -> Result<()> {
         self.inner.clear()

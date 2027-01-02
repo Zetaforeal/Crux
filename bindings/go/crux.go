@@ -73,6 +73,56 @@ static int crux_go_pick(crux_app_t* app,
 	free(ptrs);
 	return idx;
 }
+
+static void crux_go_print_table(crux_app_t* app,
+                                const char* flat_headers,
+                                size_t col_count,
+                                const char* flat_cells,
+                                size_t row_count) {
+	if (!app || col_count == 0) {
+		return;
+	}
+	const char** hdr_ptrs = NULL;
+	if (flat_headers) {
+		if (col_count > ((size_t)-1) / sizeof(const char*)) {
+			return;
+		}
+		hdr_ptrs = (const char**)malloc(col_count * sizeof(const char*));
+		if (!hdr_ptrs) {
+			return;
+		}
+		const char* p = flat_headers;
+		for (size_t c = 0; c < col_count; ++c) {
+			hdr_ptrs[c] = p;
+			p += strlen(p) + 1;
+		}
+	}
+	const char** cell_ptrs = NULL;
+	if (row_count > 0 && flat_cells) {
+		if (row_count > ((size_t)-1) / col_count) {
+			free(hdr_ptrs);
+			return;
+		}
+		size_t total = row_count * col_count;
+		if (total > ((size_t)-1) / sizeof(const char*)) {
+			free(hdr_ptrs);
+			return;
+		}
+		cell_ptrs = (const char**)malloc(total * sizeof(const char*));
+		if (!cell_ptrs) {
+			free(hdr_ptrs);
+			return;
+		}
+		const char* p = flat_cells;
+		for (size_t i = 0; i < total; ++i) {
+			cell_ptrs[i] = p;
+			p += strlen(p) + 1;
+		}
+	}
+	crux_app_print_table(app, hdr_ptrs, col_count, cell_ptrs, row_count);
+	free(cell_ptrs);
+	free(hdr_ptrs);
+}
 */
 import "C"
 
@@ -476,6 +526,77 @@ func (a *App) PrintError(line string) error {
 		return ErrAppClosed
 	}
 	C.crux_app_print_error(a.ptr, cPtr(bLine))
+	return nil
+}
+
+// PrintStyled prints inline-styled text (e.g. "[green bold]OK[/] done"). Thread-safe during Run.
+func (a *App) PrintStyled(markup string) error {
+	if a == nil {
+		return ErrAppClosed
+	}
+	bMarkup, err := toCBytes(markup)
+	if err != nil {
+		return err
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.ptr == nil {
+		return ErrAppClosed
+	}
+	C.crux_app_print_styled(a.ptr, cPtr(bMarkup))
+	return nil
+}
+
+// PrintTable prints a display-width-aligned Unicode table. Thread-safe during Run.
+func (a *App) PrintTable(headers []string, rows [][]string) error {
+	if a == nil {
+		return ErrAppClosed
+	}
+	colCount := len(headers)
+	for _, r := range rows {
+		if len(r) > colCount {
+			colCount = len(r)
+		}
+	}
+	var flatHdr []byte
+	if len(headers) > 0 {
+		for c := 0; c < colCount; c++ {
+			var s string
+			if c < len(headers) {
+				s = headers[c]
+			}
+			if strings.IndexByte(s, 0) >= 0 {
+				return ErrEmbeddedNul
+			}
+			flatHdr = append(flatHdr, s...)
+			flatHdr = append(flatHdr, 0)
+		}
+	}
+	var flatCells []byte
+	for _, r := range rows {
+		for c := 0; c < colCount; c++ {
+			var s string
+			if c < len(r) {
+				s = r[c]
+			}
+			if strings.IndexByte(s, 0) >= 0 {
+				return ErrEmbeddedNul
+			}
+			flatCells = append(flatCells, s...)
+			flatCells = append(flatCells, 0)
+		}
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.ptr == nil {
+		return ErrAppClosed
+	}
+	if colCount == 0 {
+		return nil
+	}
+	C.crux_go_print_table(a.ptr, cPtrOrNil(flatHdr), C.size_t(colCount), cPtrOrNil(flatCells), C.size_t(len(rows)))
 	return nil
 }
 

@@ -40,7 +40,52 @@ enum class LineKind {
 struct ConsoleLine {
     std::string text;
     LineKind kind = LineKind::Output;
+    std::vector<StyleSpan> spans;
 };
+
+ftxui::Color to_ftxui_color(TextColor fg) noexcept {
+    using namespace ftxui;
+    switch (fg) {
+        case TextColor::Red:     return Color::RedLight;
+        case TextColor::Green:   return Color::GreenLight;
+        case TextColor::Yellow:  return Color::YellowLight;
+        case TextColor::Blue:    return Color::BlueLight;
+        case TextColor::Cyan:    return Color::CyanLight;
+        case TextColor::Magenta: return Color::MagentaLight;
+        case TextColor::White:   return Color::White;
+        case TextColor::Gray:    return Color::GrayDark;
+        case TextColor::Default: return Color::GrayLight;
+    }
+    return Color::GrayLight;
+}
+
+ftxui::Element render_styled_console_line(const ConsoleLine& item) {
+    using namespace ftxui;
+    Elements parts;
+    parts.reserve(item.spans.size() * 2 + 2);
+    parts.push_back(text("   "));
+    std::size_t pos = 0;
+    const std::size_t n = item.text.size();
+    for (const auto& sp : item.spans) {
+        const std::size_t start = std::min<std::size_t>(sp.start, n);
+        const std::size_t end = start + std::min<std::size_t>(sp.len, n - start);
+        if (start > pos) {
+            parts.push_back(text(item.text.substr(pos, start - pos)) | color(Color::GrayLight));
+        }
+        if (end > start) {
+            Element el = text(item.text.substr(start, end - start)) | color(to_ftxui_color(sp.fg));
+            if (sp.flags & kStyleBold)      el = el | bold;
+            if (sp.flags & kStyleDim)       el = el | dim;
+            if (sp.flags & kStyleUnderline) el = el | underlined;
+            parts.push_back(std::move(el));
+        }
+        pos = std::max(pos, end);
+    }
+    if (pos < n) {
+        parts.push_back(text(item.text.substr(pos)) | color(Color::GrayLight));
+    }
+    return hbox(std::move(parts));
+}
 
 bool is_utf8_cont(char c) noexcept {
     return (static_cast<unsigned char>(c) & 0xC0u) == 0x80u;
@@ -445,11 +490,10 @@ int run_tui(const TuiHooks& hooks) {
         return cached_analysis;
     };
 
-    auto push_console = [&](const std::string& line, LineKind kind) {
-        std::string safe = detail::sanitize_text(line, false, true, kMaxConsoleLineBytes);
+    auto push_console_entry = [&](ConsoleLine entry) {
         {
             std::lock_guard lock(state_mu);
-            console_lines.push_back(ConsoleLine{std::move(safe), kind});
+            console_lines.push_back(std::move(entry));
             if (console_lines.size() > kMaxConsoleLines) {
                 console_lines.pop_front();
             }
@@ -458,6 +502,15 @@ int run_tui(const TuiHooks& hooks) {
             }
         }
         request_redraw();
+    };
+
+    auto push_console = [&](const std::string& line, LineKind kind) {
+        std::string safe = detail::sanitize_text(line, false, true, kMaxConsoleLineBytes);
+        push_console_entry(ConsoleLine{std::move(safe), kind, {}});
+    };
+
+    auto push_styled_console = [&](const StyledLine& line) {
+        push_console_entry(ConsoleLine{line.text, LineKind::Output, line.spans});
     };
 
     std::mutex queue_mu;
@@ -621,6 +674,12 @@ int run_tui(const TuiHooks& hooks) {
         });
     }
 
+    if (hooks.set_styled_console_sink) {
+        hooks.set_styled_console_sink([&](const StyledLine& line) {
+            push_styled_console(line);
+        });
+    }
+
     if (hooks.set_console_clear_sink) {
         hooks.set_console_clear_sink([&] {
             {
@@ -698,6 +757,8 @@ int run_tui(const TuiHooks& hooks) {
                     }));
                 } else if (item.kind == LineKind::Error) {
                     out_elems.push_back(hbox({text("   "), text(item.text)}) | color(Color::RedLight));
+                } else if (!item.spans.empty()) {
+                    out_elems.push_back(render_styled_console_line(item));
                 } else {
                     out_elems.push_back(hbox({text("   "), text(item.text)}) | color(Color::GrayLight));
                 }

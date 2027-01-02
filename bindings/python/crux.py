@@ -69,6 +69,12 @@ def _bind_symbols(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("crux_ctx_get_string", [c_void_p, c_char_p], c_char_p),
         ("crux_app_print", [c_void_p, c_char_p], None),
         ("crux_app_print_error", [c_void_p, c_char_p], None),
+        ("crux_app_print_styled", [c_void_p, c_char_p], None),
+        (
+            "crux_app_print_table",
+            [c_void_p, ctypes.POINTER(c_char_p), c_size_t, ctypes.POINTER(c_char_p), c_size_t],
+            None,
+        ),
         ("crux_app_clear", [c_void_p], None),
         ("crux_app_log", [c_void_p, c_int, c_char_p, c_char_p], None),
         ("crux_app_set_status", [c_void_p, c_char_p, c_char_p], None),
@@ -403,6 +409,37 @@ class App:
         data = _encode_cstr(line)
         with self._lock:
             self._lib.crux_app_print_error(self._require_open(), data)
+
+    def print_styled(self, markup: str) -> None:
+        """Print inline-styled text (e.g. '[green bold]OK[/] done')."""
+        data = _encode_cstr(markup)
+        with self._lock:
+            self._lib.crux_app_print_styled(self._require_open(), data)
+
+    def print_table(
+        self,
+        headers: Optional[Sequence[str]],
+        rows: Sequence[Sequence[str]],
+    ) -> None:
+        """Print a display-width-aligned Unicode table."""
+        enc_headers = [_encode_cstr(h) for h in headers] if headers else []
+        col_count = len(enc_headers)
+        for row in rows:
+            if len(row) > col_count:
+                col_count = len(row)
+        enc_cells: list[bytes] = []
+        for row in rows:
+            for c in range(col_count):
+                enc_cells.append(_encode_cstr(row[c]) if c < len(row) else b"")
+        if enc_headers and len(enc_headers) < col_count:
+            enc_headers.extend(b"" for _ in range(col_count - len(enc_headers)))
+        with self._lock:
+            handle = self._require_open()
+            if col_count == 0:
+                return
+            hdr_arr = (ctypes.c_char_p * col_count)(*enc_headers) if enc_headers else None
+            cell_arr = (ctypes.c_char_p * len(enc_cells))(*enc_cells) if enc_cells else None
+            self._lib.crux_app_print_table(handle, hdr_arr, col_count, cell_arr, len(rows))
 
     def clear(self) -> None:
         with self._lock:

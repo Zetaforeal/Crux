@@ -16,6 +16,7 @@
 #include "crux/Command_Tree.hpp"
 #include "crux/Logger.hpp"
 #include "crux/Status.hpp"
+#include "crux/Style.hpp"
 #include "crux/Ui_Plugin.hpp"
 
 namespace crux {
@@ -65,6 +66,9 @@ public:
 
     void print(const std::string& line) const;
     void print_error(const std::string& line) const;
+    void print_styled(std::string_view markup) const;
+    void print_table(const std::vector<std::string>& headers,
+                     const std::vector<std::vector<std::string>>& rows) const;
     void clear_console() const;
 
     // Thread-safe live status bar & progress gauge (rendered in-place in TTY mode).
@@ -104,6 +108,7 @@ public:
 private:
     void register_builtins();
     void emit_console_lines(const std::string& text, bool is_error) const;
+    void emit_styled_lines(const std::vector<StyledLine>& lines) const;
     void notify_status_changed();
 
     std::string name_;
@@ -113,6 +118,7 @@ private:
     std::string history_file_;
     mutable std::mutex sink_mu_;
     ConsoleSink console_sink_;
+    std::function<void(const StyledLine&)> styled_console_sink_;
     ConsoleClearSink console_clear_sink_;
     std::vector<std::unique_ptr<UiPlugin>> plugins_;
     std::mutex stop_mu_;

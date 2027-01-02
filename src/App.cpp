@@ -203,6 +203,33 @@ void App::print_error(const std::string& line) const {
     emit_console_lines(line, true);
 }
 
+void App::emit_styled_lines(const std::vector<StyledLine>& lines) const {
+    if (lines.empty()) {
+        return;
+    }
+    std::lock_guard lock(sink_mu_);
+    if (styled_console_sink_) {
+        for (const auto& line : lines) {
+            styled_console_sink_(line);
+        }
+        return;
+    }
+    if (console_sink_) {
+        for (const auto& line : lines) {
+            console_sink_(line.text, false);
+        }
+    }
+}
+
+void App::print_styled(std::string_view markup) const {
+    emit_styled_lines(parse_styled_markup(markup));
+}
+
+void App::print_table(const std::vector<std::string>& headers,
+                      const std::vector<std::vector<std::string>>& rows) const {
+    emit_styled_lines(format_styled_table(headers, rows));
+}
+
 void App::clear_console() const {
     std::lock_guard lock(sink_mu_);
     if (console_clear_sink_) {
@@ -680,6 +707,10 @@ int App::run() {
             saved_clear = console_clear_sink_;
         }
         auto restore_sinks = [this, saved_sink, saved_clear]() {
+            {
+                std::lock_guard lock(sink_mu_);
+                styled_console_sink_ = nullptr;
+            }
             set_console_sink(saved_sink);
             set_console_clear_sink(saved_clear);
         };
@@ -704,6 +735,10 @@ int App::run() {
             .plugins = &plugins_,
             .on_execute = execute_line,
             .set_console_sink = [this](ConsoleSink sink) { set_console_sink(std::move(sink)); },
+            .set_styled_console_sink = [this](std::function<void(const StyledLine&)> sink) {
+                std::lock_guard lock(sink_mu_);
+                styled_console_sink_ = std::move(sink);
+            },
             .set_console_clear_sink = [this](ConsoleClearSink sink) { set_console_clear_sink(std::move(sink)); },
             .restore_console_sinks = restore_sinks,
             .set_stop_callback = set_stop_cb,

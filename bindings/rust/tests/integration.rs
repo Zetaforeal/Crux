@@ -38,7 +38,7 @@ fn spawn_child_case(case_name: &str, stdin_payload: Option<&str>) -> std::proces
 
 #[test]
 fn test_abi_version_and_nul_rejection() {
-    assert_eq!(abi_version(), (0, 5, 0));
+    assert_eq!(abi_version(), (0, 6, 0));
     assert_eq!(App::new("bad\0name").err(), Some(Error::EmbeddedNul));
 
     let app = App::new("NulRust").expect("create app");
@@ -47,6 +47,9 @@ fn test_abi_version_and_nul_rejection() {
     assert_eq!(app.set_history_file("a\0b.hist"), Err(Error::EmbeddedNul));
     assert_eq!(app.print("a\0b"), Err(Error::EmbeddedNul));
     assert_eq!(app.print_error("a\0b"), Err(Error::EmbeddedNul));
+    assert_eq!(app.print_styled("a\0b"), Err(Error::EmbeddedNul));
+    assert_eq!(app.print_table(&["a\0"], &[&["1"]]), Err(Error::EmbeddedNul));
+    assert_eq!(app.print_table(&["a"], &[&["1\0"]]), Err(Error::EmbeddedNul));
     assert_eq!(app.log(LogLevel::Info, "s\0", "m"), Err(Error::EmbeddedNul));
     assert_eq!(app.set_status("k\0", "v"), Err(Error::EmbeddedNul));
     assert_eq!(app.set_progress("l\0", 0.5, ""), Err(Error::EmbeddedNul));
@@ -118,6 +121,10 @@ fn test_registration_errors_and_dtor_ownership() {
     app.set_status("phase", "READY").expect("set_status");
     app.set_progress("Build", 0.5, "50/100")
         .expect("set_progress");
+    app.print_styled("[green bold]OK[/] [INFO]")
+        .expect("print_styled");
+    app.print_table(&["Host", "RTT"], &[&["node-1", "1.2ms"]])
+        .expect("print_table");
     app.clear_progress().expect("clear_progress");
     app.clear_status("phase").expect("clear_status");
     app.clear_status("").expect("clear all status");
