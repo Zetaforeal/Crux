@@ -19,7 +19,7 @@
   <img src="assets/demo.gif" alt="Crux Demo" width="100%">
 </div>
 
-Crux is a high-performance, batteries-included **interactive command-console framework** written in C++20, exposed natively to **C++20** and via a clean 30-symbol C11 ABI (`libcrux.so` / `libcrux.dylib` / `crux.dll`) to **C11**, **Python**, **Go**, and **Rust** across **Linux**, **macOS**, and **Windows**.
+Crux is a high-performance, batteries-included **interactive command-console framework** written in C++20, exposed natively to **C++20** and via a clean 32-symbol C11 ABI (`libcrux.so` / `libcrux.dylib` / `crux.dll`) to **C11**, **Python**, **Go**, and **Rust** across **Linux**, **macOS**, and **Windows**.
 
 ## Why Crux?
 
@@ -77,7 +77,7 @@ with crux.App("Demo") as app:
 | **Go (CGO)** | [docs/GO.md](docs/GO.md) | [examples/go/ping.go](examples/go/ping.go) |
 | **Rust** | [docs/RUST.md](docs/RUST.md) | [examples/rust/ping.rs](examples/rust/ping.rs) |
 
-> Want to add another language (Node.js, Zig, C#, etc.)? Follow the 30-symbol C ABI contract in [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md). AI-assisted binding contributions are welcome here — thank you for contributing!
+> Want to add another language (Node.js, Zig, C#, etc.)? Follow the 32-symbol C ABI contract in [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md). AI-assisted binding contributions are welcome here — thank you for contributing!
 
 ## Reference
 
@@ -122,7 +122,7 @@ Measured on Linux x86_64 (`-O3 -DNDEBUG`, single core; reproducible via `-DCRUX_
 ## Documentation & Contributing
 
 - [Architecture & Threading Model](docs/ARCHITECTURE.md) — internal pipeline, ABI isolation, and security invariants.
-- [Language Binding Specification](docs/BINDING_SPEC.md) — want Crux in Node.js, Zig, C#, or another language? Follow the 30-symbol contract to add a new binding.
+- [Language Binding Specification](docs/BINDING_SPEC.md) — want Crux in Node.js, Zig, C#, or another language? Follow the 32-symbol contract to add a new binding.
 - [Contributing Guide](docs/CONTRIBUTING.md) — local build, test suites (CTest, ASan/UBSan, Go `-race`), and PR checklist.
 
 ## Acknowledgments

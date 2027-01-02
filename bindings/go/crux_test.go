@@ -399,8 +399,8 @@ func TestCrossThreadStopAndConcurrentOutput(t *testing.T) {
 }
 
 func TestInteractivePromptPickAndHotkeys(t *testing.T) {
-	if maj, min, pat := crux.ABIVersion(); maj != 0 || min != 6 || pat != 0 {
-		t.Fatalf("ABIVersion: got %d.%d.%d, want 0.6.0", maj, min, pat)
+	if maj, min, pat := crux.ABIVersion(); maj != 0 || min != 7 || pat != 0 {
+		t.Fatalf("ABIVersion: got %d.%d.%d, want 0.7.0", maj, min, pat)
 	}
 	app, err := crux.NewApp("InteractiveGo")
 	if err != nil {

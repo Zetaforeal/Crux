@@ -19,7 +19,7 @@
   <img src="assets/demo.gif" alt="Crux 演示" width="100%">
 </div>
 
-Crux 是一个用 C++20 编写的高性能、开箱即用的**交互式终端命令台框架**。它既支持 **C++20** 原生开发，也通过仅 30 个纯净符号的 C11 ABI（`libcrux.so` / `libcrux.dylib` / `crux.dll`）无缝提供给 **C11**、**Python**、**Go** 和 **Rust** 使用，原生覆盖 **Linux / macOS / Windows**。
+Crux 是一个用 C++20 编写的高性能、开箱即用的**交互式终端命令台框架**。它既支持 **C++20** 原生开发，也通过仅 32 个纯净符号的 C11 ABI（`libcrux.so` / `libcrux.dylib` / `crux.dll`）无缝提供给 **C11**、**Python**、**Go** 和 **Rust** 使用，原生覆盖 **Linux / macOS / Windows**。
 
 ## 为什么选择 Crux？
 
@@ -78,7 +78,7 @@ with crux.App("Demo") as app:
 | **Go (CGO)** | [docs/GO.md](docs/GO.md) | [examples/go/ping.go](examples/go/ping.go) |
 | **Rust** | [docs/RUST.md](docs/RUST.md) | [examples/rust/ping.rs](examples/rust/ping.rs) |
 
-> 想为 Node.js、Zig、C# 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 30 符号 C ABI 规范即可直接接入。此处接受 AI 辅助编写的绑定代码，感谢您的贡献！
+> 想为 Node.js、Zig、C# 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 32 符号 C ABI 规范即可直接接入。此处接受 AI 辅助编写的绑定代码，感谢您的贡献！
 
 ## 速查参考
 
@@ -123,7 +123,7 @@ with crux.App("Demo") as app:
 ## 文档与参与贡献
 
 - [架构与线程模型](docs/ARCHITECTURE.md) — 内部管线、ABI 隔离与安全不变量说明。
-- [语言绑定规范](docs/BINDING_SPEC.md) — 想给 Node.js、Zig、C# 等语言接入 Crux？按 30 符号契约即可贡献新绑定。
+- [语言绑定规范](docs/BINDING_SPEC.md) — 想给 Node.js、Zig、C# 等语言接入 Crux？按 32 符号契约即可贡献新绑定。
 - [贡献指南](docs/CONTRIBUTING.md) — 本地编译、测试套件（CTest、ASan/UBSan、Go `-race`）与提交规范。
 
 ## 致谢

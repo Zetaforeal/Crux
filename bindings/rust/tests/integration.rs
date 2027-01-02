@@ -38,7 +38,7 @@ fn spawn_child_case(case_name: &str, stdin_payload: Option<&str>) -> std::proces
 
 #[test]
 fn test_abi_version_and_nul_rejection() {
-    assert_eq!(abi_version(), (0, 6, 0));
+    assert_eq!(abi_version(), (0, 7, 0));
     assert_eq!(App::new("bad\0name").err(), Some(Error::EmbeddedNul));
 
     let app = App::new("NulRust").expect("create app");

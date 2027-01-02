@@ -64,7 +64,7 @@ jobs:
           mkdir -p "dist/${STAGE}/include/crux" "dist/${STAGE}/lib"
           cp include/crux/crux_c.h "dist/${STAGE}/include/crux/"
           cp build/libcrux.so "dist/${STAGE}/lib/"
-          cp LICENSE README.md "dist/${STAGE}/"
+          cp LICENSE THIRD_PARTY_LICENSES README.md "dist/${STAGE}/"
           GZIP=-9 tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
           rm -rf "dist/${STAGE}"
 
@@ -143,7 +143,7 @@ jobs:
           mkdir -p "dist/${STAGE}/include/crux" "dist/${STAGE}/lib"
           cp include/crux/crux_c.h "dist/${STAGE}/include/crux/"
           cp build/libcrux.dylib "dist/${STAGE}/lib/"
-          cp LICENSE README.md "dist/${STAGE}/"
+          cp LICENSE THIRD_PARTY_LICENSES README.md "dist/${STAGE}/"
           GZIP=-9 tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
           rm -rf "dist/${STAGE}"
 
@@ -263,7 +263,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/$stage/include/crux", "dist/$stage/lib" | Out-Null
           Copy-Item include/crux/crux_c.h "dist/$stage/include/crux/"
           Copy-Item build/Release/crux.dll, build/Release/crux.lib, build/Release/libcrux.dll.a "dist/$stage/lib/"
-          Copy-Item LICENSE, README.md "dist/$stage/"
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES, README.md "dist/$stage/"
           Compress-Archive -Path "dist/$stage" -DestinationPath "dist/$stage.zip" -CompressionLevel Optimal
           Remove-Item -Recurse -Force "dist/$stage"
 

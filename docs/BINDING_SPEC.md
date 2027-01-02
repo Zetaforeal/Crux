@@ -21,7 +21,7 @@ All bindings MUST link against the public C11 ABI declared in [`include/crux/cru
 
 Reference implementation: [`bindings/python/crux.py`](../bindings/python/crux.py).
 
-A complete binding must cover all **30** exported `crux_*` symbols:
+A complete binding must cover all **32** exported `crux_*` symbols:
 
 | Category | C11 Symbols |
 | :--- | :--- |
@@ -30,7 +30,7 @@ A complete binding must cover all **30** exported `crux_*` symbols:
 | **Config & UI** | `crux_app_set_log_file`, `crux_app_set_log_level`, `crux_app_set_history_file`, `crux_app_set_banner`, `crux_app_disable_builtin` |
 | **Commands** | `crux_app_command`, `crux_app_command_ex` |
 | **Context Getters** | `crux_ctx_has`, `crux_ctx_get_int`, `crux_ctx_get_double`, `crux_ctx_get_bool`, `crux_ctx_get_string` |
-| **Output & Logging** | `crux_app_print`, `crux_app_print_error`, `crux_app_clear`, `crux_app_log` |
+| **Output & Logging** | `crux_app_print`, `crux_app_print_error`, `crux_app_print_styled`, `crux_app_print_table`, `crux_app_clear`, `crux_app_log` |
 | **Status & Progress** | `crux_app_set_status`, `crux_app_clear_status`, `crux_app_set_progress`, `crux_app_clear_progress` |
 | **Interactive & Hotkeys** | `crux_app_prompt`, `crux_app_pick`, `crux_app_on_interrupt`, `crux_app_bind_key` |
 
@@ -66,7 +66,7 @@ Every binding MUST enforce the following invariants:
    - C strings are NUL-terminated. Reject any string argument containing `\0` with a clean host-language error instead of silently truncating it.
 
 5. **Thread Safety & Lifecycle Guards**
-   - `crux_app_run` blocks the calling thread; `crux_app_stop`, `crux_app_print`, `crux_app_print_error`, `crux_app_clear`, `crux_app_log`, `crux_app_set_status`, `crux_app_clear_status`, `crux_app_set_progress`, and `crux_app_clear_progress` are thread-safe and may be called concurrently from background threads while `run()` is active.
+   - `crux_app_run` blocks the calling thread; `crux_app_stop`, `crux_app_print`, `crux_app_print_error`, `crux_app_print_styled`, `crux_app_print_table`, `crux_app_clear`, `crux_app_log`, `crux_app_set_status`, `crux_app_clear_status`, `crux_app_set_progress`, and `crux_app_clear_progress` are thread-safe and may be called concurrently from background threads while `run()` is active.
    - Guard against double-close, use-after-close, and destroying `App` while `run()` is still executing (defer destruction until `run()` returns, or reject safely).
    - Configuration (`set_log_file`, `set_history_file`, `set_banner`, `disable_builtin`, `command*`, `on_interrupt`, `bind_key`) must only be called before `run()`.
    - `prompt` / `prompt_secret` / `pick` are blocking calls intended for command callbacks (never hotkey/interrupt callbacks) and must synchronize against `close()`/`destroy()` via in-flight tracking.

@@ -40,7 +40,7 @@ typedef void (*crux_key_cb)(void* user_data);
 
 // ABI version packed as (major << 16) | (minor << 8) | patch (each component 0..255).
 #define CRUX_ABI_VERSION_MAJOR UINT32_C(0)
-#define CRUX_ABI_VERSION_MINOR UINT32_C(6)
+#define CRUX_ABI_VERSION_MINOR UINT32_C(7)
 #define CRUX_ABI_VERSION_PATCH UINT32_C(0)
 #define CRUX_ABI_VERSION (((uint32_t)CRUX_ABI_VERSION_MAJOR << 16) | \
                           ((uint32_t)CRUX_ABI_VERSION_MINOR << 8)  | \

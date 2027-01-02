@@ -79,6 +79,7 @@ def build_wheel(version: str, platform_tag: str, lib_path: Path, out_dir: Path) 
     binding_src = script_dir / "crux.py"
     readme_src = repo_root / "README.md"
     license_src = repo_root / "LICENSE"
+    third_party_licenses_src = repo_root / "THIRD_PARTY_LICENSES"
 
     dist_name = "crux_tui"
     dist_info = f"{dist_name}-{ver}.dist-info"
@@ -97,7 +98,7 @@ def build_wheel(version: str, platform_tag: str, lib_path: Path, out_dir: Path) 
         "Metadata-Version: 2.1\n"
         "Name: crux-tui\n"
         f"Version: {ver}\n"
-        "Summary: A modern, high-performance TUI application framework (C++20 / C11 ABI / Python / Go)\n"
+        "Summary: A modern, high-performance TUI application framework (C++20 / C11 ABI / Python / Go / Rust)\n"
         "Home-page: https://github.com/Zetaforeal/Crux\n"
         "Project-URL: Homepage, https://github.com/Zetaforeal/Crux\n"
         "Project-URL: Repository, https://github.com/Zetaforeal/Crux\n"
@@ -158,6 +159,8 @@ def build_wheel(version: str, platform_tag: str, lib_path: Path, out_dir: Path) 
         write_bytes(f"{dist_info}/WHEEL", wheel_meta, 0o644)
         if license_src.is_file():
             write_file(f"{dist_info}/LICENSE", license_src, 0o644)
+        if third_party_licenses_src.is_file():
+            write_file(f"{dist_info}/THIRD_PARTY_LICENSES", third_party_licenses_src, 0o644)
 
         record_name = f"{dist_info}/RECORD"
         record_rows.append((record_name, "", ""))

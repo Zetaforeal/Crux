@@ -196,10 +196,3 @@ if (CRUX_BUILD_BENCHMARKS)
         target_compile_options(crux_bench PRIVATE -Wall -Wextra -Wpedantic)
     endif ()
 endif ()
-
-if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/cpp/ping.cpp")
-    add_executable(ping_cpp
-        test/cpp/ping.cpp
-    )
-    target_link_libraries(ping_cpp PRIVATE crux_core)
-endif ()

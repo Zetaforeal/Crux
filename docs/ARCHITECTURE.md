@@ -1,16 +1,16 @@
 # Crux Architecture
 
-Crux is a C++20 interactive TUI command-console framework designed around a strict separation between **application logic**, **command parsing**, **unified logging**, and **UI rendering**, exposed across languages through a frozen **30-symbol C11 ABI** (`libcrux.so` / `libcrux.dylib` / `crux.dll`) on **Linux**, **macOS**, and **Windows**.
+Crux is a C++20 interactive TUI command-console framework designed around a strict separation between **application logic**, **command parsing**, **unified logging**, and **UI rendering**, exposed across languages through a frozen **32-symbol C11 ABI** (`libcrux.so` / `libcrux.dylib` / `crux.dll`) on **Linux**, **macOS**, and **Windows**.
 
 ## 1. Layered Overview
 
 ```text
-+-----------------------------------------------------------------------------+
-| Language Bindings: C++20 API | C11 (crux_c.h) | Python (ctypes) | Go (CGO) |
-+-----------------------------------------------------------------------------+
-                                      |
-                    [ libcrux.so / libcrux.dylib / crux.dll ]
-                    (30 exported crux_* symbols, zero C++ leaks)
++-----------------------------------------------------------------------------------+
+| Bindings: C++20 | C11 (crux_c.h) | Python (ctypes) | Go (CGO) | Rust (FFI)       |
++-----------------------------------------------------------------------------------+
+                                        |
+                      [ libcrux.so / libcrux.dylib / crux.dll ]
+                      (32 exported crux_* symbols, zero C++ leaks)
                                       |
 +-----------------------------------------------------------------------------+
 |                                 crux::App                                   |
@@ -55,7 +55,7 @@ During `App::run()` in TTY mode, up to three threads interact concurrently:
 
 ## 3. Cross-Language C11 ABI & Packaging
 
-- **Symbol Isolation (30 `crux_*` symbols)**:
+- **Symbol Isolation (32 `crux_*` symbols)**:
   - **Linux**: `-fvisibility=hidden -fvisibility-inlines-hidden -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--version-script=src/crux.map` + Full RELRO (`-Wl,-z,relro,-z,now`). Release wheels build in `manylinux_2_28_x86_64` with `-static-libstdc++ -static-libgcc`, leaving only `libc.so.6` and `libm.so.6`.
   - **macOS**: `-fvisibility=hidden -Wl,-exported_symbol,_crux_* -Wl,-dead_strip`.
   - **Windows**: MSVC `x64` DLL with explicit export whitelist [`src/crux.def`](../src/crux.def), plus MinGW `libcrux.dll.a` import library generated via `dlltool` for Go CGO.
@@ -65,6 +65,8 @@ During `App::run()` in TTY mode, up to three threads interact concurrently:
   - `bindings/python/build_wheel.py` packages `crux.py`, `py.typed`, and `libcrux.{so,dylib}` / `crux.dll` into self-contained PEP 427 wheels (`manylinux_2_28_x86_64`, `macosx_11_0_arm64`, `win_amd64`) using only the Python standard library.
 - **Go Zero-Dependency CGO Binding (`bindings/go`)**:
   - Pins OS threads (`runtime.LockOSThread`) across fallible C calls and `crux_last_error()`, recovers panics before returning across `extern "C"`, and passes `go test -race` across Linux, macOS, and Windows.
+- **Rust Zero-Dependency FFI Binding (`bindings/rust`)**:
+  - Uses direct `extern "C"` declarations with `std::panic::catch_unwind` at every callback boundary, borrow-checked `&Context<'_>` lifetimes, and `AtomicBool` / `Mutex` lifecycle guards.
 
 ## 4. Key Algorithms & Security Invariants
 

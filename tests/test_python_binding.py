@@ -96,7 +96,7 @@ def main() -> int:
     gc.disable()
     try:
         tmp = crux.App("RefCycleTest")
-        assert crux.abi_version() == (0, 6, 0), crux.abi_version()
+        assert crux.abi_version() == (0, 7, 0), crux.abi_version()
         tmp.command("x", "desc", lambda ctx: None)
         assert tmp.last_error() == ""
         tmp.print_styled("[green bold]OK[/] [INFO]")
