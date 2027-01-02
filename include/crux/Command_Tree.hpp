@@ -109,6 +109,19 @@ struct CommandInfo {
     std::string description;
 };
 
+struct CommandNode;
+
+// Contiguous Structure-of-Arrays (SoA) literal index for SIMD bitmask prefiltering
+// and cache-local inter-sequence SIMD Smith-Waterman fuzzy matching.
+struct LiteralIndex {
+    std::vector<std::uint64_t> masks;
+    std::vector<std::uint32_t> offsets;
+    std::vector<std::uint32_t> lengths;
+    std::vector<char> orig_arena;
+    std::vector<char> lower_arena;
+    std::vector<const CommandNode*> nodes;
+};
+
 struct CommandNode {
     std::string name;
     std::string description;
@@ -117,6 +130,7 @@ struct CommandNode {
     bool protected_node = false;
     bool hidden_in_help = false;
     StringMap<std::unique_ptr<CommandNode>> literals;
+    LiteralIndex literal_index;
     std::vector<std::unique_ptr<CommandNode>> arguments;
     std::vector<ArgSpec> options;
 

@@ -1,9 +1,10 @@
 #include "crux/Command_Tree.hpp"
 #include "Float_Conv.hpp"
+#include "Fuzzy_Simd.hpp"
 
 #include <algorithm>
 #include <charconv>
-#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -267,8 +268,10 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
 
     if (w <= kMaxDpWindow && m * w <= kMaxDpWork) {
         constexpr int kNegInf = -100000000;
-        int prev_dp[kMaxDpWindow];
-        int curr_dp[kMaxDpWindow];
+        int dp_a[kMaxDpWindow];
+        int dp_b[kMaxDpWindow];
+        int* prev_dp = dp_a;
+        int* curr_dp = dp_b;
 
         auto char_bonus = [&](std::size_t ci, std::size_t qidx) noexcept -> int {
             int bonus = 0;
@@ -319,7 +322,7 @@ std::optional<int> fuzzy_score(std::string_view candidate, std::string_view quer
                 }
                 curr_dp[j] = (best > kNegInf / 2) ? (best + char_bonus(ci, i)) : kNegInf;
             }
-            std::copy_n(curr_dp, w, prev_dp);
+            std::swap(prev_dp, curr_dp);
         }
 
         int best_total = kNegInf;
@@ -480,23 +483,183 @@ void collect_option_suggestions(const CommandNode& node,
     sort_suggestions(out);
 }
 
+void append_literal_index(CommandNode& parent, std::string_view name, const CommandNode* child) {
+    auto& idx = parent.literal_index;
+    constexpr std::size_t kU32Max = std::numeric_limits<std::uint32_t>::max();
+    if (name.size() > kU32Max || idx.orig_arena.size() > kU32Max - name.size() || idx.masks.size() >= kU32Max) {
+        throw std::length_error("LiteralIndex capacity exceeded");
+    }
+    const std::uint32_t off = static_cast<std::uint32_t>(idx.orig_arena.size());
+    const std::uint32_t len = static_cast<std::uint32_t>(name.size());
+    idx.masks.push_back(detail::compute_char_mask(name));
+    idx.offsets.push_back(off);
+    idx.lengths.push_back(len);
+    idx.orig_arena.insert(idx.orig_arena.end(), name.begin(), name.end());
+    const std::size_t old_sz = idx.lower_arena.size();
+    idx.lower_arena.resize(old_sz + len);
+    char* dst = idx.lower_arena.data() + old_sz;
+    for (std::size_t i = 0; i < len; ++i) {
+        dst[i] = detail::to_lower_fast(name[i]);
+    }
+    idx.nodes.push_back(child);
+}
+
+void rebuild_literal_index(CommandNode& parent) {
+    auto& idx = parent.literal_index;
+    idx.masks.clear();
+    idx.offsets.clear();
+    idx.lengths.clear();
+    idx.orig_arena.clear();
+    idx.lower_arena.clear();
+    idx.nodes.clear();
+    idx.masks.reserve(parent.literals.size());
+    idx.offsets.reserve(parent.literals.size());
+    idx.lengths.reserve(parent.literals.size());
+    idx.nodes.reserve(parent.literals.size());
+    for (const auto& [word, child] : parent.literals) {
+        append_literal_index(parent, word, child.get());
+    }
+}
+
 void collect_suggestions(const CommandNode& node,
                          std::string_view query,
                          std::size_t replace_start,
                          std::size_t replace_end,
                          std::vector<Suggestion>& out) {
-    out.reserve(out.size() + node.literals.size() + node.arguments.size() * 2 + node.options.size());
+    const auto& lidx = node.literal_index;
+    const std::size_t lit_n = lidx.nodes.size();
+    out.reserve(out.size() + std::min<std::size_t>(lit_n, 64) + node.arguments.size() * 2 + node.options.size());
 
-    for (const auto& [word, child] : node.literals) {
-        if (auto sc = fuzzy_score(word, query)) {
+    if (query.empty()) {
+        for (std::size_t k = 0; k < lit_n; ++k) {
+            const std::string_view word(lidx.orig_arena.data() + lidx.offsets[k], lidx.lengths[k]);
             out.push_back(Suggestion{
-                word,
-                child->description,
+                std::string(word),
+                lidx.nodes[k]->description,
                 replace_start,
                 replace_end,
-                *sc,
+                0,
                 true,
             });
+        }
+    } else if (lit_n > 0) {
+        const std::uint64_t qmask = detail::compute_char_mask(query);
+
+        // Zero-allocation stack buffer for common command counts (<= 512 per level).
+        constexpr std::size_t kStackSurv = 512;
+        std::uint32_t stack_surv[kStackSurv];
+        std::vector<std::uint32_t> heap_surv;
+        std::uint32_t* surv_ptr = stack_surv;
+        if (lit_n > kStackSurv) {
+            heap_surv.resize(lit_n);
+            surv_ptr = heap_surv.data();
+        }
+
+        const std::size_t surv_n = detail::prefilter_masks(lidx.masks.data(), lit_n, qmask, surv_ptr);
+        if (surv_n > 0) {
+        char qlo_stack[detail::kSimdMaxQueryLen];
+        std::string qlo_heap;
+        std::string_view query_lo;
+        if (query.size() <= detail::kSimdMaxQueryLen) {
+            for (std::size_t i = 0; i < query.size(); ++i) {
+                qlo_stack[i] = detail::to_lower_fast(query[i]);
+            }
+            query_lo = std::string_view(qlo_stack, query.size());
+        } else {
+            qlo_heap.resize(query.size());
+            for (std::size_t i = 0; i < query.size(); ++i) {
+                qlo_heap[i] = detail::to_lower_fast(query[i]);
+            }
+            query_lo = qlo_heap;
+        }
+
+        const std::size_t simd_lanes = detail::simd_lane_width();
+        const bool can_simd_query = (simd_lanes > 0 && query.size() <= detail::kSimdMaxQueryLen);
+
+        std::uint32_t batch_idx[16];
+        std::string_view batch_orig[16];
+        std::string_view batch_lower[16];
+        std::size_t batch_n = 0;
+
+        auto flush_simd_batch = [&]() {
+            if (batch_n == 0) return;
+            if (batch_n == 1) {
+                const std::uint32_t k = batch_idx[0];
+                if (auto sc = fuzzy_score(batch_orig[0], query)) {
+                    out.push_back(Suggestion{
+                        std::string(batch_orig[0]),
+                        lidx.nodes[k]->description,
+                        replace_start,
+                        replace_end,
+                        *sc,
+                        true,
+                    });
+                }
+                batch_n = 0;
+                return;
+            }
+            std::int16_t scores[16];
+            detail::score_simd_chunk(batch_orig, batch_lower, batch_n, query, scores);
+            for (std::size_t b = 0; b < batch_n; ++b) {
+                if (scores[b] > detail::kHalfNegInf16) {
+                    const std::uint32_t k = batch_idx[b];
+                    out.push_back(Suggestion{
+                        std::string(batch_orig[b]),
+                        lidx.nodes[k]->description,
+                        replace_start,
+                        replace_end,
+                        static_cast<int>(scores[b]),
+                        true,
+                    });
+                }
+            }
+            batch_n = 0;
+        };
+
+        for (std::size_t s = 0; s < surv_n; ++s) {
+            const std::uint32_t k = surv_ptr[s];
+            const std::uint32_t len = lidx.lengths[k];
+            if (query.size() > len) {
+                continue;
+            }
+            const std::uint32_t off = lidx.offsets[k];
+            const std::string_view orig(lidx.orig_arena.data() + off, len);
+            const std::string_view lower(lidx.lower_arena.data() + off, len);
+
+            if (auto psc = detail::try_prefix_score(orig, lower, query, query_lo)) {
+                out.push_back(Suggestion{
+                    std::string(orig),
+                    lidx.nodes[k]->description,
+                    replace_start,
+                    replace_end,
+                    *psc,
+                    true,
+                });
+                continue;
+            }
+
+            if (can_simd_query && len <= detail::kSimdMaxCandLen) {
+                batch_idx[batch_n] = k;
+                batch_orig[batch_n] = orig;
+                batch_lower[batch_n] = lower;
+                ++batch_n;
+                if (batch_n == simd_lanes) {
+                    flush_simd_batch();
+                }
+            } else {
+                if (auto sc = fuzzy_score(orig, query)) {
+                    out.push_back(Suggestion{
+                        std::string(orig),
+                        lidx.nodes[k]->description,
+                        replace_start,
+                        replace_end,
+                        *sc,
+                        true,
+                    });
+                }
+            }
+        }
+        flush_simd_batch();
         }
     }
 
@@ -550,7 +713,9 @@ bool merge_child_node(CommandNode& parent, std::unique_ptr<CommandNode> child, s
             return merge_into(*it->second, std::move(child));
         }
         std::string key = child->name;
+        const CommandNode* raw_child = child.get();
         parent.literals.emplace(std::move(key), std::move(child));
+        append_literal_index(parent, raw_child->name, raw_child);
         return true;
     }
 
@@ -892,6 +1057,7 @@ bool Command_Tree::remove_protected_top_level(std::string_view name) {
         return false;
     }
     root_.literals.erase(it);
+    rebuild_literal_index(root_);
     return true;
 }
 

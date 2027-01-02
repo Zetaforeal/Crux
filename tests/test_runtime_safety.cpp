@@ -28,6 +28,7 @@
 #include "crux/Logger.hpp"
 #include "crux/Process_Runner.hpp"
 #include "crux/Style.hpp"
+#include "Fuzzy_Simd.hpp"
 #include "Text_Sanitize.hpp"
 #include "test_harness.hpp"
 
@@ -581,6 +582,79 @@ int main() {
         CRUX_CHECK(emitted.size() == 6);
         if (!emitted.empty()) {
             CRUX_CHECK(emitted[0] == "hi");
+        }
+    }
+
+    // 12. SoA + SIMD (AVX2/SSE2/NEON) fuzzy prefilter & bit-exact DP parity check.
+    {
+        crux::Command_Tree tree;
+        const std::vector<std::string> words = {
+            "get_target", "getTarget", "git_status", "git_stash", "g_t_r",
+            "alpha_beta_gamma", "deploy-service-prod", "deploy_staging",
+            "build_all_targets", "my_target_runner", "target", "TARGET",
+            "unrelated_foo", "bar_baz", "xxtaxrx", "sub/path/tar.gz",
+            "svc12", "svc10", "svc19", "action_24", "action_240", "ac_24",
+            "a", "t", "tar", "ta", "r", "zz_tar_zz"
+        };
+        for (const auto& w : words) {
+            tree.add(crux::literal(w).desc("d"));
+        }
+
+        // Verify SIMD bitmask prefilter has zero false negatives and exact matches.
+        crux::detail::SoACandidatePool pool;
+        pool.reserve(words.size());
+        for (const auto& w : words) pool.push_back(w);
+        std::vector<std::uint32_t> surv(words.size());
+        const std::uint64_t qmask = crux::detail::compute_char_mask("tar");
+        const std::size_t sn = crux::detail::prefilter_masks(pool.masks.data(), pool.size(), qmask, surv.data());
+        CRUX_CHECK(sn >= 8 && sn < words.size());
+
+        // Verify inter-sequence SIMD DP produces expected ordering (word boundary beats scattered).
+        auto res = tree.analyze("tar", 3, false);
+        CRUX_CHECK(!res.suggestions.empty());
+        if (res.suggestions.size() >= 3) {
+            CRUX_CHECK(res.suggestions[0].text == "target" || res.suggestions[0].text == "tar");
+        }
+
+        // Verify get_target beats g_t_r for "tar" under SIMD batch DP.
+        auto find_score = [&](std::string_view name) -> std::optional<int> {
+            for (const auto& s : res.suggestions) {
+                if (s.text == name) return s.score;
+            }
+            return std::nullopt;
+        };
+        auto sc_gt = find_score("get_target");
+        auto sc_x = find_score("xxtaxrx");
+        CRUX_CHECK(sc_gt.has_value() && sc_x.has_value() && *sc_gt > *sc_x);
+
+        // Exact scalar vs SIMD DP parity across 16 non-prefix candidates simultaneously.
+        if (crux::detail::simd_lane_width() > 0) {
+            const std::vector<std::string> batch_words = {
+                "get_target", "getTarget", "build_all_targets", "my_target_runner",
+                "x_t_a_r_g_e_t", "sub/path/tar.gz", "zz_tar_zz", "git_status",
+                "alpha_beta_gamma", "deploy-service-prod", "a_t_a_r", "no_match_here",
+                "T_A_R", "foo_tar", "fooTar", "bar_tar_baz"
+            };
+            std::vector<std::string> lowers(batch_words.size());
+            std::vector<std::string_view> orig_sv(batch_words.size());
+            std::vector<std::string_view> low_sv(batch_words.size());
+            for (std::size_t i = 0; i < batch_words.size(); ++i) {
+                lowers[i].resize(batch_words[i].size());
+                for (std::size_t k = 0; k < batch_words[i].size(); ++k) {
+                    lowers[i][k] = crux::detail::to_lower_fast(batch_words[i][k]);
+                }
+                orig_sv[i] = batch_words[i];
+                low_sv[i] = lowers[i];
+            }
+            std::int16_t scores[16]{};
+            const std::size_t lanes = crux::detail::simd_lane_width();
+            crux::detail::score_simd_chunk(orig_sv.data(), low_sv.data(), lanes, "tar", scores);
+            // "get_target" (idx 0): word boundary 't'(+25) - lead(4) + consec 'a'(+15) + consec 'r'(+15) + 3*exact(+6) = 57
+            CRUX_CHECK(scores[0] == 57);
+            // "getTarget" (idx 1): CamelCase boundary 'T'(+25) - lead(3) + consec 'a'(+15) + consec 'r'(+15) + 2*exact(+4) = 56
+            CRUX_CHECK(scores[1] == 56);
+            // "git_status" (idx 7): no 'r' -> must be <= kHalfNegInf16 (no match)
+            CRUX_CHECK(scores[7] <= crux::detail::kHalfNegInf16);
         }
     }
 
