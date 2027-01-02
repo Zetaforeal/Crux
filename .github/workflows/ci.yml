@@ -110,6 +110,19 @@ jobs:
           printf 'help\nping localhost\nping example.com --count 2 --timeout 0.01 --verbose true\nexit\n' \
             | ./build/example_ping_go
 
+      - name: Run Rust binding tests, clippy & example smoke test
+        env:
+          CRUX_LIB_DIR: "${{ github.workspace }}/build"
+          LD_LIBRARY_PATH: "${{ github.workspace }}/build"
+          DYLD_LIBRARY_PATH: "${{ github.workspace }}/build"
+        run: |
+          cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path bindings/rust/Cargo.toml -- --nocapture
+          cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets -- -D warnings
+          cargo build --manifest-path examples/rust/Cargo.toml --release
+          printf 'help\nping localhost\nping example.com --count 2 --timeout 0.01 --verbose true\nexit\n' \
+            | ./examples/rust/target/release/example_ping_rust
+
       - name: Configure & run ASan/UBSan test suite (Linux)
         if: runner.os == 'Linux'
         env:
@@ -246,3 +259,16 @@ jobs:
           go -C examples/go vet ./...
           go -C examples/go build -o "$libDir/example_ping_go.exe" .
           "help`nping localhost`nping example.com --count 2 --timeout 0.01 --verbose true`nexit`n" | & "$libDir/example_ping_go.exe"
+
+      - name: Run Rust binding tests, clippy & example smoke test (MSVC crux.dll)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $libDir = (Resolve-Path "build/Release").Path
+          $env:CRUX_LIB_DIR = $libDir
+          $env:PATH = "$libDir;$env:PATH"
+          cargo clippy --manifest-path bindings/rust/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path bindings/rust/Cargo.toml -- --nocapture
+          cargo clippy --manifest-path examples/rust/Cargo.toml --all-targets -- -D warnings
+          cargo build --manifest-path examples/rust/Cargo.toml --release
+          "help`nping localhost`nping example.com --count 2 --timeout 0.01 --verbose true`nexit`n" | & "examples/rust/target/release/example_ping_rust.exe"

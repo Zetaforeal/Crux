@@ -1,0 +1,13 @@
+[package]
+name = "crux-tui"
+version = "0.6.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-dependency Rust FFI binding for the Crux C++20/C11 TUI command-console framework"
+repository = "https://github.com/Zetaforeal/Crux"
+
+[lib]
+name = "crux"
+path = "src/lib.rs"
+
+[dependencies]

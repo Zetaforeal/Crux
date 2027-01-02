@@ -1,0 +1,11 @@
+[package]
+name = "example_ping_rust"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "example_ping_rust"
+path = "ping.rs"
+
+[dependencies]
+crux-tui = { path = "../../bindings/rust" }

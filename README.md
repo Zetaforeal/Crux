@@ -19,7 +19,7 @@
   <img src="assets/demo.gif" alt="Crux Demo" width="100%">
 </div>
 
-Crux is a high-performance, batteries-included **interactive command-console framework** written in C++20, exposed natively to **C++20** and via a clean 30-symbol C11 ABI (`libcrux.so` / `libcrux.dylib` / `crux.dll`) to **C11**, **Python**, and **Go** across **Linux**, **macOS**, and **Windows**.
+Crux is a high-performance, batteries-included **interactive command-console framework** written in C++20, exposed natively to **C++20** and via a clean 30-symbol C11 ABI (`libcrux.so` / `libcrux.dylib` / `crux.dll`) to **C11**, **Python**, **Go**, and **Rust** across **Linux**, **macOS**, and **Windows**.
 
 ## Why Crux?
 
@@ -27,7 +27,7 @@ Crux provides a complete TUI interface, logging system, and simple command regis
 
 - **Register commands declaratively** — describe arguments, types, ranges, enums, and `--flags` in a single pattern string.
 - **Keep output, logs, and input cleanly separated** — background threads can `print()`, update progress bars, and emit structured logs without corrupting the prompt.
-- **One native core, multiple languages** — zero-dependency Python (`ctypes`) and Go (`cgo`) bindings share the exact same C++20 engine.
+- **One native core, multiple languages** — zero-dependency Python (`ctypes`), Go (`cgo`), and Rust FFI bindings share the exact same C++20 engine.
 
 ## Quick Start
 
@@ -75,8 +75,9 @@ with crux.App("Demo") as app:
 | **C++20** | [docs/CPP.md](docs/CPP.md) | [examples/cpp/ping.cpp](examples/cpp/ping.cpp) |
 | **C11** | [docs/C11.md](docs/C11.md) | [examples/c/ping.c](examples/c/ping.c) |
 | **Go (CGO)** | [docs/GO.md](docs/GO.md) | [examples/go/ping.go](examples/go/ping.go) |
+| **Rust** | [docs/RUST.md](docs/RUST.md) | [examples/rust/ping.rs](examples/rust/ping.rs) |
 
-> Want to add another language (Rust, Node.js, Zig, etc.)? Follow the 30-symbol C ABI contract in [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md). AI-assisted binding contributions are welcome here — thank you for contributing!
+> Want to add another language (Node.js, Zig, C#, etc.)? Follow the 30-symbol C ABI contract in [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md). AI-assisted binding contributions are welcome here — thank you for contributing!
 
 ## Reference
 
@@ -121,7 +122,7 @@ Measured on Linux x86_64 (`-O3 -DNDEBUG`, single core; reproducible via `-DCRUX_
 ## Documentation & Contributing
 
 - [Architecture & Threading Model](docs/ARCHITECTURE.md) — internal pipeline, ABI isolation, and security invariants.
-- [Language Binding Specification](docs/BINDING_SPEC.md) — want Crux in Rust, Node.js, Zig, or another language? Follow the 30-symbol contract to add a new binding.
+- [Language Binding Specification](docs/BINDING_SPEC.md) — want Crux in Node.js, Zig, C#, or another language? Follow the 30-symbol contract to add a new binding.
 - [Contributing Guide](docs/CONTRIBUTING.md) — local build, test suites (CTest, ASan/UBSan, Go `-race`), and PR checklist.
 
 ## Acknowledgments

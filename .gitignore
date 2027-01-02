@@ -47,6 +47,12 @@ test/
 __pycache__/
 *.py[cod]
 
+# --- Rust 构建产物 ---
+bindings/rust/target/
+bindings/rust/Cargo.lock
+examples/rust/target/
+examples/rust/Cargo.lock
+
 # --- 运行日志、调试转储与临时文件 ---
 *.log
 core

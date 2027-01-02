@@ -19,7 +19,7 @@
   <img src="assets/demo.gif" alt="Crux 演示" width="100%">
 </div>
 
-Crux 是一个用 C++20 编写的高性能、开箱即用的**交互式终端命令台框架**。它既支持 **C++20** 原生开发，也通过仅 30 个纯净符号的 C11 ABI（`libcrux.so` / `libcrux.dylib` / `crux.dll`）无缝提供给 **C11**、**Python** 和 **Go** 使用，原生覆盖 **Linux / macOS / Windows**。
+Crux 是一个用 C++20 编写的高性能、开箱即用的**交互式终端命令台框架**。它既支持 **C++20** 原生开发，也通过仅 30 个纯净符号的 C11 ABI（`libcrux.so` / `libcrux.dylib` / `crux.dll`）无缝提供给 **C11**、**Python**、**Go** 和 **Rust** 使用，原生覆盖 **Linux / macOS / Windows**。
 
 ## 为什么选择 Crux？
 
@@ -27,7 +27,7 @@ Crux 是一个用 C++20 编写的高性能、开箱即用的**交互式终端命
 
 - **声明式注册命令** — 一行 Pattern 字符串同时定义参数类型、范围校验、枚举、默认值和任意顺序 `--选项`。
 - **输出、日志与输入彻底解耦** — 后台线程随时 `print()`、更新进度条或写结构化日志，绝不打断或刷乱用户输入。
-- **一套原生内核，多语言复用** — 零第三方依赖的 Python（`ctypes`）和 Go（`cgo`）绑定共享同一套 C++20 核心引擎。
+- **一套原生内核，多语言复用** — 零第三方依赖的 Python（`ctypes`）、Go（`cgo`）和 Rust FFI 绑定共享同一套 C++20 核心引擎。
 
 ## 快速开始
 
@@ -76,8 +76,9 @@ with crux.App("Demo") as app:
 | **C++20** | [docs/CPP.md](docs/CPP.md) | [examples/cpp/ping.cpp](examples/cpp/ping.cpp) |
 | **C11** | [docs/C11.md](docs/C11.md) | [examples/c/ping.c](examples/c/ping.c) |
 | **Go (CGO)** | [docs/GO.md](docs/GO.md) | [examples/go/ping.go](examples/go/ping.go) |
+| **Rust** | [docs/RUST.md](docs/RUST.md) | [examples/rust/ping.rs](examples/rust/ping.rs) |
 
-> 想为 Rust、Node.js、Zig 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 30 符号 C ABI 规范即可直接接入。此处接受 AI 辅助编写的绑定代码，感谢您的贡献！
+> 想为 Node.js、Zig、C# 等其他语言补充绑定？按 [docs/BINDING_SPEC.md](docs/BINDING_SPEC.md) 的 30 符号 C ABI 规范即可直接接入。此处接受 AI 辅助编写的绑定代码，感谢您的贡献！
 
 ## 速查参考
 
@@ -122,7 +123,7 @@ with crux.App("Demo") as app:
 ## 文档与参与贡献
 
 - [架构与线程模型](docs/ARCHITECTURE.md) — 内部管线、ABI 隔离与安全不变量说明。
-- [语言绑定规范](docs/BINDING_SPEC.md) — 想给 Rust、Node.js、Zig 等语言接入 Crux？按 30 符号契约即可贡献新绑定。
+- [语言绑定规范](docs/BINDING_SPEC.md) — 想给 Node.js、Zig、C# 等语言接入 Crux？按 30 符号契约即可贡献新绑定。
 - [贡献指南](docs/CONTRIBUTING.md) — 本地编译、测试套件（CTest、ASan/UBSan、Go `-race`）与提交规范。
 
 ## 致谢
